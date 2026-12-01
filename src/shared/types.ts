@@ -1,0 +1,366 @@
+export type UserRole = 'user' | 'admin';
+
+export interface User {
+  id: string;
+  oauthSubject: string;
+  email: string;
+  name: string | null;
+  role: UserRole;
+  disabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type InstanceStatus =
+  | 'queued'
+  | 'provisioning'
+  | 'installing'
+  | 'configuring'
+  | 'ready'
+  | 'failed'
+  | 'deleting';
+
+export type CustomDomainStatus =
+  | 'pending'
+  | 'verified'
+  | 'configuring'
+  | 'active'
+  | 'removing'
+  | 'failed';
+
+export type JobType =
+  | 'provision'
+  | 'delete'
+  | 'backup'
+  | 'restore'
+  | 'credentials'
+  | 'domain'
+  | 'website-provision'
+  | 'website-publish'
+  | 'website-domain'
+  | 'website-domain-alias';
+
+export type JobStatus = 'queued' | 'running' | 'completed' | 'failed';
+
+export interface Instance {
+  id: string;
+  ownerUserId: string;
+  companyName: string;
+  siteName: string;
+  hostname: string;
+  url: string;
+  customDomain: string | null;
+  customDomainVerificationToken: string | null;
+  customDomainStatus: CustomDomainStatus | null;
+  customDomainCreatedAt: string | null;
+  customDomainVerifiedAt: string | null;
+  customDomainError: string | null;
+  status: InstanceStatus;
+  errorMessage: string | null;
+  idempotencyKey: string | null;
+  hasCredentials: boolean;
+  hasPendingCredentials: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProvisioningJob {
+  id: string;
+  instanceId: string;
+  type: JobType;
+  siteBackupId: string | null;
+  rollbackSiteBackupId: string | null;
+  aliasId: string | null;
+  status: JobStatus;
+  attempts: number;
+  maxAttempts: number;
+  nextRunAt: string;
+  lockedAt: string | null;
+  cleanupBeforeRun: boolean;
+  lastError: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type WebsiteTemplateId =
+  | 'professional-services'
+  | 'modern-manufacturing'
+  | 'retail-commerce'
+  | 'consulting-studio';
+
+export type WebsiteBlockType =
+  | 'hero'
+  | 'logo-strip'
+  | 'feature-grid'
+  | 'stats'
+  | 'split-content'
+  | 'testimonials'
+  | 'case-studies'
+  | 'pricing'
+  | 'faq'
+  | 'cta'
+  | 'contact'
+  | 'custom-content';
+
+export type WebsiteStatus = 'draft' | 'publishing' | 'published' | 'failed';
+export type WebsiteSiteStatus = 'queued' | 'provisioning' | 'ready' | 'failed';
+
+export interface WebsiteBlockItem {
+  title: string;
+  body: string;
+  meta: string;
+}
+
+export interface WebsiteBlock {
+  id: string;
+  type: WebsiteBlockType;
+  eyebrow: string;
+  heading: string;
+  body: string;
+  ctaLabel: string;
+  ctaHref: string;
+  imageUrl: string;
+  imageAlt: string;
+  customHtml: string;
+  customCss: string;
+  items: WebsiteBlockItem[];
+}
+
+export interface WebsitePage {
+  id: string;
+  slug: string;
+  title: string;
+  metaTitle: string;
+  metaDescription: string;
+  blocks: WebsiteBlock[];
+}
+
+export interface WebsiteDomainAlias {
+  id: string;
+  websiteId: string;
+  domain: string;
+  verificationToken: string;
+  status: CustomDomainStatus;
+  createdAt: string;
+  verifiedAt: string | null;
+  error: string | null;
+}
+
+export interface Website {
+  id: string;
+  instanceId: string;
+  siteName: string;
+  hostname: string;
+  siteStatus: WebsiteSiteStatus;
+  siteError: string | null;
+  slug: string;
+  templateId: WebsiteTemplateId;
+  title: string;
+  tagline: string;
+  accentColor: string;
+  logoUrl: string;
+  status: WebsiteStatus;
+  pages: WebsitePage[];
+  customDomain: string | null;
+  customDomainVerificationToken: string | null;
+  customDomainStatus: CustomDomainStatus | null;
+  customDomainCreatedAt: string | null;
+  customDomainVerifiedAt: string | null;
+  customDomainError: string | null;
+  domainAliases: WebsiteDomainAlias[];
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type SiteBackupStatus = 'queued' | 'running' | 'completed' | 'failed';
+export type SiteBackupPartKind = 'database' | 'public-files' | 'private-files' | 'site-config';
+
+export interface SiteBackupPart {
+  kind: SiteBackupPartKind;
+  relativePath: string;
+  sizeBytes: number;
+  s3ObjectKey?: string;
+}
+
+export interface SiteBackup {
+  id: string;
+  siteName: string;
+  hostname: string;
+  status: SiteBackupStatus;
+  parts: SiteBackupPart[];
+  createdByUserId: string | null;
+  errorMessage: string | null;
+  createdAt: string;
+  completedAt: string | null;
+}
+
+export interface SiteBackupSettings {
+  automaticEnabled: boolean;
+  intervalHours: 24 | 168;
+  nextRunAt: string | null;
+  s3Endpoint: string | null;
+  s3Bucket: string | null;
+  s3Region: string | null;
+  s3CredentialsConfigured: boolean;
+  updatedAt: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  actorUserId: string | null;
+  actorEmail?: string | null;
+  action: string;
+  targetType: string | null;
+  targetId: string | null;
+  metadata: Record<string, unknown> | null;
+  createdAt: string;
+}
+
+export const BACKUP_SCHEMA_VERSION = 6;
+
+export interface PlatformSnapshot {
+  app: 'erp-next-platform';
+  schemaVersion: number;
+  exportedAt: string;
+  users: Array<{
+    id: string;
+    oauthSubject: string;
+    email: string;
+    name: string | null;
+    role: UserRole;
+    disabled: boolean;
+    createdAt: string;
+  }>;
+  instances: Array<{
+    id: string;
+    ownerUserId: string;
+    companyName: string;
+    siteName: string;
+    hostname: string;
+    customDomain: string | null;
+    status: InstanceStatus;
+    errorMessage: string | null;
+    createdAt: string;
+    updatedAt: string;
+  }>;
+  jobs: Array<{
+    id: string;
+    instanceId: string;
+    type: JobType;
+    status: JobStatus;
+    attempts: number;
+    maxAttempts: number;
+    nextRunAt: string;
+    lastError: string | null;
+  }>;
+  websites: Array<{
+    instanceSiteName: string;
+    templateId: WebsiteTemplateId;
+    title: string;
+    tagline: string;
+    accentColor: string;
+    logoUrl: string;
+    status: WebsiteStatus;
+    pages: WebsitePage[];
+    customDomain: string | null;
+    domainAliases: string[];
+  }>;
+}
+
+export interface BackupSnapshotMeta {
+  id: string;
+  label: string | null;
+  schemaVersion: number;
+  createdByUserId: string | null;
+  counts: Record<string, number>;
+  createdAt: string;
+}
+
+export interface BackupSnapshot extends BackupSnapshotMeta {
+  payload: PlatformSnapshot;
+}
+
+export interface ImportSummary {
+  dryRun: boolean;
+  usersCreated: number;
+  usersUpdated: number;
+  instancesCreated: number;
+  instancesUpdated: number;
+  websitesSynced: number;
+  warnings: string[];
+}
+
+export type DomainEventType =
+  | 'instance.created'
+  | 'instance.status_changed'
+  | 'instance.updated'
+  | 'instance.credentials_revealed'
+  | 'instance.credentials_queued'
+  | 'instance.credentials_rotated'
+  | 'instance.domain_requested'
+  | 'instance.domain_verified'
+  | 'instance.domain_active'
+  | 'instance.domain_removed'
+  | 'instance.delete_queued'
+  | 'instance.deleted'
+  | 'instance.retried'
+  | 'instance.stopped'
+  | 'website.created'
+  | 'website.provisioned'
+  | 'website.updated'
+  | 'website.published'
+  | 'website.domain_updated'
+  | 'website.alias_added'
+  | 'website.alias_removed'
+  | 'backup.queued'
+  | 'backup.completed'
+  | 'backup.failed'
+  | 'backup.restore_queued'
+  | 'backup.restored'
+  | 'backup.settings_updated'
+  | 'snapshot.created'
+  | 'snapshot.imported'
+  | 'user.role_changed'
+  | 'user.disabled_changed'
+  | 'job.claimed'
+  | 'job.completed'
+  | 'job.retried'
+  | 'job.failed';
+
+export interface DomainEvent {
+  id: string;
+  type: DomainEventType;
+  module: string;
+  actorUserId: string | null;
+  targetType: string | null;
+  targetId: string | null;
+  summary: string;
+  metadata: Record<string, unknown>;
+  timestamp: string;
+}
+
+export interface ModuleMetadata {
+  id: string;
+  name: string;
+  boundary: string;
+  repository: string;
+  handlers: string[];
+  subscribesTo: string[];
+  publishes: string[];
+  status: 'healthy' | 'degraded';
+  metrics: Record<string, number | string>;
+}
+
+export interface ArchitectureOverview {
+  platformVersion: string;
+  baseDomain: string;
+  workerStatus: 'running' | 'idle';
+  queueDepth: number;
+  activeJobs: number;
+  completedJobs: number;
+  failedJobs: number;
+  totalEventsEmitted: number;
+  modules: ModuleMetadata[];
+  recentEvents: DomainEvent[];
+}

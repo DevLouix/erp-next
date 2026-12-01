@@ -1,0 +1,694 @@
+import express, { type NextFunction, type Request, type Response, Router } from 'express';
+import { ZodError } from 'zod';
+import { z } from 'zod';
+import type { ArchitectureOverview, User } from '../../shared/types.js';
+import {
+  confirmSiteSchema,
+  createInstanceSchema,
+  createWebsiteSchema,
+  domainBodySchema,
+  restoreBackupSchema,
+  rotateCredentialsSchema,
+  updateInstanceSchema,
+  WEBSITE_TEMPLATES,
+} from '../../shared/validation.js';
+import { AppError, ForbiddenError, NotFoundError, UnauthorizedError } from '../core/errors.js';
+import type { DomainEventBus } from '../core/eventBus.js';
+import { collectModuleMetadata } from '../core/moduleRegistry.js';
+import type { ProvisioningWorker } from '../provisioning/worker.js';
+import type { UnitOfWork } from '../repositories/interfaces.js';
+import type { AdminService } from '../services/adminService.js';
+import type { BackupService } from '../services/backupService.js';
+import type { InstanceService } from '../services/instanceService.js';
+import type { WebsiteService } from '../services/websiteService.js';
+
+export interface ApiRouterDeps {
+  uow: UnitOfWork;
+  eventBus: DomainEventBus;
+  worker: ProvisioningWorker;
+  instanceService: InstanceService;
+  websiteService: WebsiteService;
+  backupService: BackupService;
+  adminService: AdminService;
+  baseDomain: string;
+}
+
+const roleBody = z.object({ role: z.enum(['user', 'admin']) });
+const disabledBody = z.object({ disabled: z.boolean() });
+const versionBody = z.object({ expectedVersion: z.number().int().min(1) });
+const switchTemplateBody = z.object({
+  templateId: z.enum(WEBSITE_TEMPLATES),
+  expectedVersion: z.number().int().min(1),
+});
+const createSnapshotBody = z.object({ label: z.string().trim().max(200).nullable().optional() });
+const importSnapshotBody = z.object({
+  snapshot: z.unknown().optional(),
+  dryRun: z.boolean().optional(),
+  baseDomainOverride: z.string().nullable().optional(),
+});
+
+type AsyncHandler = (req: Request, res: Response, next: NextFunction) => Promise<void>;
+
+function wrap(fn: AsyncHandler) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    void fn(req, res, next).catch(next);
+  };
+}
+
+export function createApiRouter(deps: ApiRouterDeps): Router {
+  const router = Router();
+  router.use(express.json({ limit: '2mb' }));
+
+  const resolveActor = async (req: Request): Promise<User> => {
+    const requestedId =
+      (typeof req.headers['x-operator-user-id'] === 'string' && req.headers['x-operator-user-id']) ||
+      'usr_admin_1';
+    const user = await deps.uow.users.findById(requestedId);
+    if (!user) throw new UnauthorizedError('Active operator session not found');
+    if (user.disabled) throw new ForbiddenError('This account is disabled');
+    return user;
+  };
+
+  router.get(
+    '/health',
+    wrap(async (_req, res) => {
+      const jobs = await deps.uow.jobs.listAll();
+      res.json({
+        status: 'ok',
+        workerRunning: deps.worker.isRunning(),
+        registeredHandlers: deps.worker.registry.listRegisteredTypes(),
+        queueDepth: jobs.filter((j) => j.status === 'queued').length,
+        timestamp: new Date().toISOString(),
+      });
+    }),
+  );
+
+  router.get(
+    '/session',
+    wrap(async (req, res) => {
+      const user = await resolveActor(req);
+      const allUsers = await deps.uow.users.list();
+      res.json({
+        user,
+        availableOperators: allUsers,
+        baseDomain: deps.baseDomain,
+      });
+    }),
+  );
+
+  router.get(
+    '/architecture',
+    wrap(async (_req, res) => {
+      const [modules, jobs] = await Promise.all([
+        collectModuleMetadata(deps.uow),
+        deps.uow.jobs.listAll(),
+      ]);
+      const overview: ArchitectureOverview = {
+        platformVersion: '2.0.0-unified',
+        baseDomain: deps.baseDomain,
+        workerStatus: deps.worker.isRunning() ? 'running' : 'idle',
+        queueDepth: jobs.filter((j) => j.status === 'queued').length,
+        activeJobs: jobs.filter((j) => j.status === 'running').length,
+        completedJobs: jobs.filter((j) => j.status === 'completed').length,
+        failedJobs: jobs.filter((j) => j.status === 'failed').length,
+        totalEventsEmitted: deps.eventBus.getTotalEmitted(),
+        modules,
+        recentEvents: deps.eventBus.getRecent(40),
+      };
+      res.json(overview);
+    }),
+  );
+
+  // Server-Sent Events stream for live DomainEventBus observability
+  router.get('/events', (req, res) => {
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    const unsubscribe = deps.eventBus.on('*', (event) => {
+      res.write(`data: ${JSON.stringify(event)}\n\n`);
+    });
+
+    const keepAlive = setInterval(() => {
+      res.write(': keepalive\n\n');
+    }, 20_000);
+
+    req.on('close', () => {
+      clearInterval(keepAlive);
+      unsubscribe();
+    });
+  });
+
+  // ── Instances ───────────────────────────────────────────────────────────────
+  router.get(
+    '/instances',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const instances = await deps.instanceService.listFor(actor);
+      res.json({ instances });
+    }),
+  );
+
+  router.post(
+    '/instances',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const body = createInstanceSchema.parse(req.body ?? {});
+      const idempotencyKey =
+        typeof req.headers['idempotency-key'] === 'string'
+          ? req.headers['idempotency-key']
+          : null;
+      const instance = await deps.instanceService.create(
+        actor,
+        body.companyName,
+        body.adminPassword,
+        idempotencyKey,
+      );
+      res.status(201).json({ instance });
+    }),
+  );
+
+  router.get(
+    '/instances/:id',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const instance = await deps.instanceService.getFor(actor, req.params.id);
+      const [latestJob, website, backups] = await Promise.all([
+        deps.uow.jobs.findLatestForInstance(instance.id),
+        deps.websiteService.getForInstance(actor, instance.id),
+        deps.backupService.listSiteBackupsForInstance(actor, instance.id),
+      ]);
+      res.json({ instance, latestJob, website, backups });
+    }),
+  );
+
+  router.patch(
+    '/instances/:id',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const body = updateInstanceSchema.parse(req.body ?? {});
+      const instance = await deps.instanceService.rename(actor, req.params.id, body.companyName);
+      res.json({ instance });
+    }),
+  );
+
+  router.get(
+    '/instances/:id/credentials',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const credentials = await deps.instanceService.revealCredentials(actor, req.params.id);
+      res.setHeader('Cache-Control', 'no-store, private');
+      res.json({ credentials });
+    }),
+  );
+
+  router.post(
+    '/instances/:id/credentials',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const body = rotateCredentialsSchema.parse(req.body ?? {});
+      const instance = await deps.instanceService.rotateCredentials(
+        actor,
+        req.params.id,
+        body.adminPassword,
+      );
+      res.status(202).json({ instance });
+    }),
+  );
+
+  router.post(
+    '/instances/:id/domain',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const body = domainBodySchema.parse(req.body ?? {});
+      const instance = await deps.instanceService.attachCustomDomain(
+        actor,
+        req.params.id,
+        body.domain,
+      );
+      res.json({ instance });
+    }),
+  );
+
+  router.post(
+    '/instances/:id/domain/verify',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const instance = await deps.instanceService.verifyCustomDomain(actor, req.params.id);
+      res.status(202).json({ instance });
+    }),
+  );
+
+  router.delete(
+    '/instances/:id/domain',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const instance = await deps.instanceService.detachCustomDomain(actor, req.params.id);
+      res.status(202).json({ instance });
+    }),
+  );
+
+  router.post(
+    '/instances/:id/retry',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const instance = await deps.instanceService.retry(actor, req.params.id);
+      res.status(202).json({ instance });
+    }),
+  );
+
+  router.post(
+    '/instances/:id/stop-provisioning',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const instance = await deps.instanceService.stopProvisioning(actor, req.params.id);
+      res.status(202).json({ instance });
+    }),
+  );
+
+  router.delete(
+    '/instances/:id',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const body = confirmSiteSchema.parse(req.body ?? {});
+      const instance = await deps.instanceService.requestDelete(
+        actor,
+        req.params.id,
+        body.confirmSiteName,
+      );
+      res.status(202).json({ instance });
+    }),
+  );
+
+  // ── Instance Backups ────────────────────────────────────────────────────────
+  router.get(
+    '/instances/:id/backups',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const backups = await deps.backupService.listSiteBackupsForInstance(actor, req.params.id);
+      res.json({ backups });
+    }),
+  );
+
+  router.post(
+    '/instances/:id/backups',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const backup = await deps.backupService.requestSiteBackup(actor, req.params.id);
+      res.status(202).json({ backup });
+    }),
+  );
+
+  router.post(
+    '/instances/:id/backups/restore',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const body = restoreBackupSchema.parse(req.body ?? {});
+      await deps.backupService.requestSiteRestore(
+        actor,
+        req.params.id,
+        body.backupId,
+        body.confirmSiteName,
+      );
+      res.status(202).json({ status: 'queued' });
+    }),
+  );
+
+  router.get(
+    '/site-backups',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const backups = await deps.backupService.listVisibleSiteBackups(actor);
+      res.json({ backups });
+    }),
+  );
+
+  router.get(
+    '/site-backups/:id/files/:kind',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const visible = await deps.backupService.listVisibleSiteBackups(actor);
+      const backup = visible.find((b) => b.id === req.params.id);
+      if (!backup) throw new NotFoundError('Backup not found');
+      const part = backup.parts.find((p) => p.kind === req.params.kind);
+      if (!part) throw new NotFoundError('Backup artifact not found');
+      const filename = `${backup.siteName}-${part.kind}-${backup.id}.manifest.json`;
+      res.setHeader('Content-Type', 'application/json');
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.send(
+        JSON.stringify(
+          {
+            backupId: backup.id,
+            siteName: backup.siteName,
+            kind: part.kind,
+            relativePath: part.relativePath,
+            sizeBytes: part.sizeBytes,
+            s3ObjectKey: part.s3ObjectKey ?? null,
+            exportedAt: new Date().toISOString(),
+          },
+          null,
+          2,
+        ),
+      );
+    }),
+  );
+
+  // ── Websites ────────────────────────────────────────────────────────────────
+  router.get(
+    '/websites',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const websites = await deps.websiteService.listVisible(actor);
+      res.json({ websites });
+    }),
+  );
+
+  router.post(
+    '/instances/:id/website',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const body = createWebsiteSchema.parse(req.body ?? {});
+      const website = await deps.websiteService.create(actor, req.params.id, body.templateId);
+      res.status(201).json({ website });
+    }),
+  );
+
+  router.post(
+    '/websites/:id/template',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const body = switchTemplateBody.parse(req.body ?? {});
+      const website = await deps.websiteService.switchTemplate(
+        actor,
+        req.params.id,
+        body.templateId,
+        body.expectedVersion,
+      );
+      res.json({ website });
+    }),
+  );
+
+  router.patch(
+    '/websites/:id/settings',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const { expectedVersion } = versionBody.parse(req.body ?? {});
+      const website = await deps.websiteService.updateSettings(
+        actor,
+        req.params.id,
+        req.body,
+        expectedVersion,
+      );
+      res.json({ website });
+    }),
+  );
+
+  router.put(
+    '/websites/:id/pages',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const { expectedVersion } = versionBody.parse(req.body ?? {});
+      const pages = (req.body as { pages?: unknown })?.pages;
+      const website = await deps.websiteService.updatePages(
+        actor,
+        req.params.id,
+        pages,
+        expectedVersion,
+      );
+      res.json({ website });
+    }),
+  );
+
+  router.post(
+    '/websites/:id/publish',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const { expectedVersion } = versionBody.parse(req.body ?? {});
+      const website = await deps.websiteService.publish(actor, req.params.id, expectedVersion);
+      res.status(202).json({ website });
+    }),
+  );
+
+  router.post(
+    '/websites/:id/domain',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const body = domainBodySchema.parse(req.body ?? {});
+      const website = await deps.websiteService.attachCustomDomain(
+        actor,
+        req.params.id,
+        body.domain,
+      );
+      res.json({ website });
+    }),
+  );
+
+  router.post(
+    '/websites/:id/domain/verify',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const website = await deps.websiteService.verifyCustomDomain(actor, req.params.id);
+      res.status(202).json({ website });
+    }),
+  );
+
+  router.delete(
+    '/websites/:id/domain',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const website = await deps.websiteService.detachCustomDomain(actor, req.params.id);
+      res.status(202).json({ website });
+    }),
+  );
+
+  router.post(
+    '/websites/:id/aliases',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const body = domainBodySchema.parse(req.body ?? {});
+      const website = await deps.websiteService.addAlias(actor, req.params.id, body.domain);
+      res.status(201).json({ website });
+    }),
+  );
+
+  router.post(
+    '/websites/:id/aliases/:aliasId/verify',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const website = await deps.websiteService.verifyAlias(
+        actor,
+        req.params.id,
+        req.params.aliasId,
+      );
+      res.status(202).json({ website });
+    }),
+  );
+
+  router.delete(
+    '/websites/:id/aliases/:aliasId',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const website = await deps.websiteService.removeAlias(
+        actor,
+        req.params.id,
+        req.params.aliasId,
+      );
+      res.json({ website });
+    }),
+  );
+
+  // ── Admin & Governance ──────────────────────────────────────────────────────
+  router.get(
+    '/admin/users',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const users = await deps.adminService.listUsers(actor);
+      res.json({ users });
+    }),
+  );
+
+  router.post(
+    '/admin/users/:id/role',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const body = roleBody.parse(req.body ?? {});
+      const user = await deps.adminService.setUserRole(actor, req.params.id, body.role);
+      res.json({ user });
+    }),
+  );
+
+  router.post(
+    '/admin/users/:id/disabled',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const body = disabledBody.parse(req.body ?? {});
+      const user = await deps.adminService.setUserDisabled(actor, req.params.id, body.disabled);
+      res.json({ user });
+    }),
+  );
+
+  router.get(
+    '/admin/instances',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const instances = await deps.adminService.listInstances(actor);
+      res.json({ instances });
+    }),
+  );
+
+  router.post(
+    '/admin/instances/:id/retry',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const instance = await deps.adminService.retryInstance(actor, req.params.id);
+      res.status(202).json({ instance });
+    }),
+  );
+
+  router.get(
+    '/admin/jobs',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const jobs = await deps.adminService.listJobs(actor);
+      res.json({ jobs });
+    }),
+  );
+
+  router.get(
+    '/admin/audit',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const limit = Number(req.query.limit ?? 100);
+      const entries = await deps.adminService.listAudit(actor, Number.isFinite(limit) ? limit : 100);
+      res.json({ entries });
+    }),
+  );
+
+  router.get(
+    '/admin/site-backup-settings',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const settings = await deps.backupService.getSiteBackupSettings(actor);
+      res.json({ settings });
+    }),
+  );
+
+  router.put(
+    '/admin/site-backup-settings',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const settings = await deps.backupService.updateSiteBackupSettings(actor, req.body ?? {});
+      res.json({ settings });
+    }),
+  );
+
+  router.get(
+    '/admin/backup/export',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const snapshot = await deps.backupService.exportState(actor);
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      res.setHeader('Content-Type', 'application/json');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="erpnext-platform-snapshot-${stamp}.json"`,
+      );
+      res.send(JSON.stringify(snapshot, null, 2));
+    }),
+  );
+
+  router.get(
+    '/admin/backup',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const backups = await deps.backupService.listSnapshots(actor);
+      res.json({ backups });
+    }),
+  );
+
+  router.post(
+    '/admin/backup',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const body = createSnapshotBody.parse(req.body ?? {});
+      const backup = await deps.backupService.createSnapshot(actor, body.label ?? null);
+      res.status(201).json({ backup });
+    }),
+  );
+
+  router.get(
+    '/admin/backup/:id/download',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const snap = await deps.backupService.getSnapshot(actor, req.params.id);
+      res.setHeader('Content-Type', 'application/json');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="erpnext-platform-snapshot-${snap.id}.json"`,
+      );
+      res.send(JSON.stringify(snap.payload, null, 2));
+    }),
+  );
+
+  router.delete(
+    '/admin/backup/:id',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      await deps.backupService.deleteSnapshot(actor, req.params.id);
+      res.status(204).send();
+    }),
+  );
+
+  router.post(
+    '/admin/backup/import',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const body = importSnapshotBody.parse(req.body ?? {});
+      const snapshotPayload = body.snapshot ?? req.body;
+      const summary = await deps.backupService.importSnapshot(actor, snapshotPayload, {
+        dryRun: body.dryRun ?? false,
+        baseDomainOverride: body.baseDomainOverride ?? null,
+      });
+      res.json({ summary });
+    }),
+  );
+
+  // Unified Error Handler
+  router.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (err instanceof ZodError) {
+      const fieldErrors: Record<string, string> = {};
+      for (const issue of err.issues) {
+        const key = issue.path.join('.') || 'root';
+        fieldErrors[key] = issue.message;
+      }
+      res.status(400).json({
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: err.issues[0]?.message ?? 'Validation failed',
+          fieldErrors,
+        },
+      });
+      return;
+    }
+    if (err instanceof AppError) {
+      res.status(err.statusCode).json({
+        error: {
+          code: err.code,
+          message: err.message,
+          fieldErrors: err.fieldErrors,
+        },
+      });
+      return;
+    }
+    console.error('[API Error]', err);
+    res.status(500).json({
+      error: {
+        code: 'INTERNAL_ERROR',
+        message: err instanceof Error ? err.message : 'Internal server error',
+      },
+    });
+  });
+
+  return router;
+}

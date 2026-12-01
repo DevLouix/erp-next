@@ -84,10 +84,16 @@ export class FakeBench implements ProvisioningBench {
   calls: BenchCall[] = [];
   installedApps = new Set<string>();
   failOn: Set<string> = new Set();
+  failNext = new Map<string, number>();
   failMessage: string | null = null;
   siteExists = false;
 
   private maybeFail(op: string): void {
+    const remaining = this.failNext.get(op) ?? 0;
+    if (remaining > 0) {
+      this.failNext.set(op, remaining - 1);
+      throw new Error(this.failMessage ?? `bench ${op} failed`);
+    }
     if (this.failOn.has(op)) throw new Error(this.failMessage ?? `bench ${op} failed`);
   }
 
@@ -158,6 +164,18 @@ export class FakeBench implements ProvisioningBench {
       ...part,
       s3ObjectKey: `erpnext-backups/${siteName}/${backupId}/${part.kind}`,
     }));
+  }
+
+  async restoreSite(
+    siteName: string,
+    backupId: string,
+    parts: SiteBackupPart[],
+    adminPassword: string,
+    _settings: SiteBackupSettings,
+    _credentials: { accessKeyId: string; secretAccessKey: string } | null,
+  ): Promise<void> {
+    this.calls.push({ op: 'restore-site', args: [siteName, backupId, parts, adminPassword] });
+    this.maybeFail('restoreSite');
   }
 }
 

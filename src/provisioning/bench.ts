@@ -1,8 +1,11 @@
 import { createReadStream } from 'node:fs';
+import { createWriteStream } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { chmod, copyFile, mkdir, readdir, rename, rm, stat } from 'node:fs/promises';
+import { chmod, copyFile, lstat, mkdir, readdir, rename, rm, stat } from 'node:fs/promises';
+import { pipeline } from 'node:stream/promises';
+import { Readable } from 'node:stream';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import type { CommandRunner, CommandResult } from './commands.js';
 import { BenchCommandError, redact } from './commands.js';
 import type { SiteBackupPart, SiteBackupSettings } from '../domain/types.js';
@@ -276,6 +279,116 @@ export class BenchClient {
         }),
       );
     } finally {
+      client.destroy();
+    }
+  }
+
+  async restoreSite(
+    siteName: string,
+    backupId: string,
+    parts: SiteBackupPart[],
+    adminPassword: string,
+    target: Pick<SiteBackupSettings, 's3Endpoint' | 's3Bucket' | 's3Region'> | null,
+    credentials: { accessKeyId: string; secretAccessKey: string } | null,
+  ): Promise<void> {
+    if (!/^[a-z0-9][a-z0-9.-]*$/.test(siteName) || siteName.includes('..')) {
+      throw new Error('Invalid site name for restore');
+    }
+    if (!/^[A-Za-z0-9_-]+$/.test(backupId)) throw new Error('Invalid backup ID for restore');
+
+    const requiredKinds = ['database', 'public-files', 'private-files'] as const;
+    const files = new Map<SiteBackupPart['kind'], string>();
+    for (const kind of requiredKinds) {
+      const part = parts.find((candidate) => candidate.kind === kind);
+      if (!part) throw new Error(`Backup is missing the required ${kind} archive`);
+      files.set(kind, await this.ensureRestoreFile(siteName, backupId, part, target, credentials));
+    }
+
+    const result = await this.bench([
+      '--site',
+      siteName,
+      'restore',
+      files.get('database')!,
+      '--with-public-files',
+      files.get('public-files')!,
+      '--with-private-files',
+      files.get('private-files')!,
+      '--db-root-username',
+      'root',
+      '--db-root-password',
+      this.config.mariadbRootPassword,
+      '--admin-password',
+      adminPassword,
+    ], [adminPassword]);
+    this.assertOk(result, `Restoring site ${siteName}`);
+  }
+
+  private async ensureRestoreFile(
+    siteName: string,
+    backupId: string,
+    part: SiteBackupPart,
+    target: Pick<SiteBackupSettings, 's3Endpoint' | 's3Bucket' | 's3Region'> | null,
+    credentials: { accessKeyId: string; secretAccessKey: string } | null,
+  ): Promise<string> {
+    const backupRoot = resolve(this.config.backupPath ?? join(this.config.benchPath, 'archived-backups'));
+    const path = resolve(backupRoot, part.relativePath);
+    const fromRoot = relative(backupRoot, path);
+    if (!fromRoot || fromRoot.startsWith('..') || isAbsolute(fromRoot)) {
+      throw new Error('Invalid backup file path');
+    }
+
+    try {
+      const metadata = await lstat(path);
+      if (!metadata.isFile() || metadata.isSymbolicLink()) {
+        throw new Error('Backup artifact is not a regular file');
+      }
+      if (metadata.size !== part.sizeBytes) {
+        throw new Error('Backup artifact size does not match its recorded size');
+      }
+      return path;
+    } catch (err) {
+      if (!(err instanceof Error) || !('code' in err) || err.code !== 'ENOENT') throw err;
+    }
+
+    if (!part.s3ObjectKey || !target?.s3Endpoint || !target.s3Bucket || !target.s3Region || !credentials) {
+      throw new Error(`Local ${part.kind} backup is missing and no usable S3 copy is configured`);
+    }
+    const expectedKey = `erpnext-backups/${siteName}/${backupId}/${basename(path)}`;
+    if (part.s3ObjectKey !== expectedKey) {
+      throw new Error('S3 backup object key does not match the expected site and backup');
+    }
+
+    const client = new S3Client({
+      endpoint: target.s3Endpoint,
+      region: target.s3Region,
+      forcePathStyle: true,
+      credentials,
+    });
+    const temporaryPath = `${path}.${randomUUID()}.partial`;
+    try {
+      await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+      const response = await client.send(new GetObjectCommand({
+        Bucket: target.s3Bucket,
+        Key: part.s3ObjectKey,
+      }));
+      if (!(response.Body instanceof Readable)) {
+        throw new Error('S3 returned a non-streaming backup artifact');
+      }
+      await pipeline(response.Body, createWriteStream(temporaryPath, { flags: 'wx', mode: 0o600 }));
+      const metadata = await stat(temporaryPath);
+      if (metadata.size !== part.sizeBytes) {
+        throw new Error('Downloaded S3 backup size does not match its recorded size');
+      }
+      await rename(temporaryPath, path);
+      return path;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      throw new Error(`Could not download ${part.kind} backup from S3: ${redact(message, [
+        credentials.accessKeyId,
+        credentials.secretAccessKey,
+      ])}`);
+    } finally {
+      await rm(temporaryPath, { force: true });
       client.destroy();
     }
   }

@@ -46,6 +46,45 @@ export class SiteBackupService {
     return backup;
   }
 
+  async requestRestore(
+    actor: User,
+    instanceId: string,
+    backupId: string,
+    confirmSiteName: string,
+  ): Promise<void> {
+    const instance = await this.instances.getFor(actor, instanceId);
+    if (instance.status !== 'ready') {
+      throw new ValidationError('Only a ready workspace can be restored');
+    }
+    if (confirmSiteName !== instance.hostname) {
+      throw new ValidationError('Enter the workspace hostname exactly to confirm restore');
+    }
+    const backup = await this.store.findSiteBackup(backupId);
+    if (!backup) {
+      throw new NotFoundError('Site backup not found');
+    }
+    if (backup.siteName !== instance.siteName || backup.status !== 'completed') {
+      throw new ValidationError('Select a completed backup belonging to this workspace');
+    }
+    if (!partKinds.every((kind) => backup.parts.some((part) => part.kind === kind))) {
+      throw new ValidationError('This backup is incomplete and cannot be restored');
+    }
+
+    const job = await this.store.queueSiteRestore(
+      instance,
+      backup.id,
+      actor.id,
+      this.config.PROVISION_MAX_ATTEMPTS,
+    );
+    await this.store.recordAudit({
+      actorUserId: actor.id,
+      action: 'site_backup.restore_requested',
+      targetType: 'site_backup',
+      targetId: backup.id,
+      metadata: { siteName: instance.siteName, safetyBackupId: job.rollbackSiteBackupId },
+    });
+  }
+
   async listFor(actor: User, instanceId: string): Promise<SiteBackup[]> {
     const instance = await this.instances.getFor(actor, instanceId);
     return this.hideSiteConfig(actor, await this.store.listSiteBackups(instance.siteName));

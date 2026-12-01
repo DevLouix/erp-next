@@ -18,6 +18,14 @@ export interface ProvisioningBench {
   configureRouting(): Promise<void>;
   dropSite(siteName: string): Promise<unknown>;
   backupSite(siteName: string): Promise<SiteBackupPart[]>;
+  restoreSite(
+    siteName: string,
+    backupId: string,
+    parts: SiteBackupPart[],
+    adminPassword: string,
+    target: Pick<import('../domain/types.js').SiteBackupSettings, 's3Endpoint' | 's3Bucket' | 's3Region'> | null,
+    credentials: { accessKeyId: string; secretAccessKey: string } | null,
+  ): Promise<void>;
   uploadBackup(
     siteName: string,
     backupId: string,
@@ -141,6 +149,7 @@ export class ProvisioningWorker {
 
     if (job.type === 'delete') return this.processDeleteJob(job, instance);
     if (job.type === 'backup') return this.processBackupJob(job, instance);
+    if (job.type === 'restore') return this.processSiteRestoreJob(job, instance);
     if (job.type === 'credentials') return this.processCredentialJob(job, instance);
     if (job.type === 'domain') return this.processCustomDomainJob(job, instance);
 
@@ -278,9 +287,9 @@ export class ProvisioningWorker {
         if (!(await this.isJobRunning(job))) return 'skipped';
       } else {
         await this.deps.bench.addDomain(instance.siteName, domain);
-        await this.deps.health.waitForHealthy(domain);
-        if (!(await this.isJobRunning(job))) return 'skipped';
         await this.deps.domainIngress.configure(domain);
+        if (!(await this.isJobRunning(job))) return 'skipped';
+        await this.deps.health.waitForHealthy(instance.hostname);
       }
       if (!(await this.isJobRunning(job))) return 'skipped';
       if (isRemoval) await this.deps.health.waitForHealthy(instance.hostname);
@@ -326,11 +335,196 @@ export class ProvisioningWorker {
       current.lockedAt?.getTime() === job.lockedAt.getTime();
   }
 
+  private async processSiteRestoreJob(job: ProvisioningJob, instance: Instance): Promise<JobOutcome> {
+      if (!job.lockedAt || !(await this.isJobRunning(job))) return 'skipped';
+      const claim = { attempts: job.attempts, lockedAt: job.lockedAt };
+      const log = { jobId: job.id, instanceId: instance.id, hostname: instance.hostname, attempt: job.attempts };
+      if (!job.siteBackupId || !job.rollbackSiteBackupId) {
+        await this.deps.store.failJob(job.id, 'Restore job is missing its source or safety backup');
+        await this.deps.store.updateInstance(instance.id, {
+          status: 'failed',
+          errorMessage: 'Restore job is missing its source or safety backup',
+        });
+        return 'failed';
+      }
+
+      const source = await this.deps.store.findSiteBackup(job.siteBackupId);
+      let rollback = await this.deps.store.findSiteBackup(job.rollbackSiteBackupId);
+      if (
+        !source || source.status !== 'completed' || source.siteName !== instance.siteName ||
+        !rollback || rollback.siteName !== instance.siteName
+      ) {
+        const message = 'Restore source or safety backup is unavailable for this workspace';
+        await this.deps.store.failJob(job.id, message);
+        await this.deps.store.updateInstance(instance.id, { status: 'failed', errorMessage: message });
+        return 'failed';
+      }
+
+      let safetyReady = rollback.status === 'completed';
+      let restoreStarted = false;
+      try {
+        if (!safetyReady) {
+          await this.deps.store.updateSiteBackup(rollback.id, {
+            status: 'running',
+            errorMessage: null,
+          });
+          const safety = await this.createBackupParts(instance.siteName, rollback.id);
+          rollback = await this.deps.store.updateSiteBackup(rollback.id, {
+            status: 'completed',
+            parts: safety.parts,
+            errorMessage: safety.s3Error,
+            completedAt: this.now(),
+          });
+          safetyReady = true;
+        }
+
+        const credentials = await this.deps.store.findInstanceCredentials(instance.id);
+        if (!credentials?.adminPasswordCiphertext) {
+          throw new Error('Set a managed Administrator password before restoring this backup');
+        }
+        const adminPassword = decryptCredential(
+          credentials.adminPasswordCiphertext,
+          this.deps.config.BACKUP_CREDENTIALS_ENCRYPTION_KEY,
+        );
+        const restoreBackup = async (backup: typeof source) => {
+          const settings = await this.deps.store.getSiteBackupSettings();
+          const encryptedS3Credentials = await this.deps.store.getSiteBackupCredentials();
+          const s3Credentials = encryptedS3Credentials
+            ? {
+                accessKeyId: decryptCredential(
+                  encryptedS3Credentials.accessKeyCiphertext,
+                  this.deps.config.BACKUP_CREDENTIALS_ENCRYPTION_KEY,
+                ),
+                secretAccessKey: decryptCredential(
+                  encryptedS3Credentials.secretKeyCiphertext,
+                  this.deps.config.BACKUP_CREDENTIALS_ENCRYPTION_KEY,
+                ),
+              }
+            : null;
+          await this.deps.bench.restoreSite(
+            instance.siteName,
+            backup.id,
+            backup.parts,
+            adminPassword,
+            settings,
+            s3Credentials,
+          );
+          await this.deps.health.waitForHealthy(instance.hostname);
+        };
+
+        if (job.attempts > 1) {
+          restoreStarted = true;
+          await restoreBackup(rollback);
+          if (!(await this.isJobRunning(job))) return 'skipped';
+        }
+        restoreStarted = true;
+        await restoreBackup(source);
+        if (!(await this.isJobRunning(job))) return 'skipped';
+
+        const completed = await this.deps.store.completeSiteRestoreJob(
+          job.id,
+          instance.id,
+          claim,
+        );
+        if (!completed) return 'skipped';
+        await this.deps.store.recordAudit({
+          actorUserId: null,
+          action: 'site_backup.restore_completed',
+          targetType: 'site_backup',
+          targetId: source.id,
+          metadata: { siteName: instance.siteName, safetyBackupId: rollback.id },
+        });
+        this.logger.info(log, 'site backup restored');
+        return 'ready';
+      } catch (err) {
+        if (!(await this.isJobRunning(job))) return 'skipped';
+        const originalError = this.sanitizeError(err);
+        let rollbackSucceeded = !restoreStarted;
+        let rollbackError: string | null = null;
+        if (!safetyReady) {
+          await this.deps.store.updateSiteBackup(rollback.id, {
+            status: 'failed',
+            errorMessage: originalError,
+            completedAt: this.now(),
+          });
+        }
+        if (restoreStarted && safetyReady) {
+          try {
+            const currentCredentials = await this.deps.store.findInstanceCredentials(instance.id);
+            if (!currentCredentials?.adminPasswordCiphertext) {
+              throw new Error('Managed Administrator password is unavailable for rollback');
+            }
+            const adminPassword = decryptCredential(
+              currentCredentials.adminPasswordCiphertext,
+              this.deps.config.BACKUP_CREDENTIALS_ENCRYPTION_KEY,
+            );
+            const settings = await this.deps.store.getSiteBackupSettings();
+            const encryptedS3Credentials = await this.deps.store.getSiteBackupCredentials();
+            const s3Credentials = encryptedS3Credentials
+              ? {
+                  accessKeyId: decryptCredential(
+                    encryptedS3Credentials.accessKeyCiphertext,
+                    this.deps.config.BACKUP_CREDENTIALS_ENCRYPTION_KEY,
+                  ),
+                  secretAccessKey: decryptCredential(
+                    encryptedS3Credentials.secretKeyCiphertext,
+                    this.deps.config.BACKUP_CREDENTIALS_ENCRYPTION_KEY,
+                  ),
+                }
+              : null;
+            await this.deps.bench.restoreSite(
+              instance.siteName,
+              rollback.id,
+              rollback.parts,
+              adminPassword,
+              settings,
+              s3Credentials,
+            );
+            await this.deps.health.waitForHealthy(instance.hostname);
+            rollbackSucceeded = true;
+          } catch (rollbackErr) {
+            rollbackError = this.sanitizeError(rollbackErr);
+          }
+        }
+
+        const exhausted = job.attempts >= job.maxAttempts;
+        const message = rollbackError
+          ? `${originalError}; safety rollback also failed: ${rollbackError}`
+          : restoreStarted
+            ? originalError
+            : `Restore did not start; workspace data is unchanged. ${originalError}`;
+        this.logger.error({ ...log, error: message }, 'site backup restore failed');
+        const recorded = await this.deps.store.recordSiteRestoreFailure(
+          job.id,
+          instance.id,
+          claim,
+          exhausted,
+          new Date(this.now().getTime() + computeBackoffMs(job.attempts)),
+          message,
+          rollbackSucceeded,
+        );
+        if (!recorded) return 'skipped';
+        await this.deps.store.recordAudit({
+          actorUserId: null,
+          action: 'site_backup.restore_failed',
+          targetType: 'site_backup',
+          targetId: source.id,
+          metadata: {
+            siteName: instance.siteName,
+            rollbackSucceeded,
+            safetyBackupId: rollback.id,
+          },
+        });
+        return exhausted ? 'failed' : 'retry';
+      }
+  }
+
   private async processBackupJob(job: ProvisioningJob, instance: Instance): Promise<JobOutcome> {
     if (!job.siteBackupId) {
       await this.deps.store.failJob(job.id, 'Backup job has no backup record');
       return 'failed';
     }
+
     const backup = await this.deps.store.findSiteBackup(job.siteBackupId);
     if (!backup) {
       await this.deps.store.failJob(job.id, 'Site backup record no longer exists');

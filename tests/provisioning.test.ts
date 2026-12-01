@@ -194,6 +194,22 @@ describe('custom domain lifecycle', () => {
     const bench = new FakeBench();
     const health = new FakeHealth();
     const ingress = new FakeDomainIngress();
+    const operationOrder: string[] = [];
+    const addDomain = bench.addDomain.bind(bench);
+    bench.addDomain = async (siteName, domain) => {
+      operationOrder.push('add-domain');
+      await addDomain(siteName, domain);
+    };
+    const configureIngress = ingress.configure.bind(ingress);
+    ingress.configure = async (domain) => {
+      operationOrder.push('configure-ingress');
+      await configureIngress(domain);
+    };
+    const waitForHealthy = health.waitForHealthy.bind(health);
+    health.waitForHealthy = async (hostname) => {
+      operationOrder.push(`health:${hostname}`);
+      await waitForHealthy(hostname);
+    };
     const worker = makeWorker(bench, health, undefined, ingress);
     await worker.processJob((await store.claimNextJob(new Date()))!);
 
@@ -201,8 +217,13 @@ describe('custom domain lifecycle', () => {
       op: 'add-domain',
       args: [instance.siteName, 'erp.acme.com'],
     });
-    expect(health.hosts).toContain('erp.acme.com');
+    expect(health.hosts).toEqual([instance.hostname]);
     expect(ingress.calls).toContainEqual({ op: 'configure', domain: 'erp.acme.com' });
+    expect(operationOrder).toEqual([
+      'add-domain',
+      'configure-ingress',
+      `health:${instance.hostname}`,
+    ]);
     expect((await store.findInstanceById(instance.id))?.customDomainStatus).toBe('active');
 
     await service.removeCustomDomain(owner, instance.id);
@@ -449,6 +470,33 @@ describe('ProvisioningWorker site backups', () => {
     expect(await worker.processJob(claimed!)).toBe('ready');
     expect((await store.findSiteBackup(backup.id))?.status).toBe('completed');
     expect((await store.findSiteBackup(backup.id))?.parts).toHaveLength(4);
+  });
+
+  it('creates a safety backup and rolls back a failed restore before retrying', async () => {
+    const instance = await seed();
+    await store.updateInstance(instance.id, { status: 'ready' });
+    await store.completeJob((await store.findLatestJobForInstance(instance.id))!.id);
+    const source = await store.queueSiteBackup(instance, owner.id, 3);
+    const bench = new FakeBench();
+    const worker = makeWorker(bench);
+
+    let job = await store.claimNextJob(new Date());
+    expect(await worker.processJob(job!)).toBe('ready');
+    expect((await store.findSiteBackup(source.id))?.status).toBe('completed');
+
+    await store.queueSiteRestore(instance, source.id, owner.id, 3);
+    bench.failNext.set('restoreSite', 1);
+    job = await store.claimNextJob(new Date());
+    expect(await worker.processJob(job!)).toBe('retry');
+    const safety = await store.findSiteBackup(job!.rollbackSiteBackupId!);
+    expect(safety?.status).toBe('completed');
+    expect(bench.calls.filter((call) => call.op === 'restore-site')).toHaveLength(2);
+
+    job = await store.claimNextJob(new Date(Date.now() + 60_000));
+    expect(await worker.processJob(job!)).toBe('ready');
+    expect(bench.calls.filter((call) => call.op === 'restore-site')).toHaveLength(4);
+    expect((await store.findInstanceById(instance.id))?.status).toBe('ready');
+    expect((await store.findLatestJobForInstance(instance.id))?.status).toBe('succeeded');
   });
 
   it('uploads configured automatic backups to the selected S3-compatible target', async () => {

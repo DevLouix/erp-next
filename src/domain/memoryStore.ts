@@ -323,6 +323,68 @@ export class MemoryStore implements Store {
     return true;
   }
 
+  async completeSiteRestoreJob(
+    jobId: string,
+    instanceId: string,
+    claim: { attempts: number; lockedAt: Date },
+  ): Promise<boolean> {
+    const job = this.jobs.get(jobId);
+    const instance = this.instances.get(instanceId);
+    if (
+      !job || job.type !== 'restore' || job.status !== 'running' || !instance ||
+      job.attempts !== claim.attempts || job.lockedAt?.getTime() !== claim.lockedAt.getTime()
+    ) return false;
+    this.jobs.set(jobId, {
+      ...job,
+      status: 'succeeded',
+      lockedAt: null,
+      lastError: null,
+      updatedAt: new Date(),
+    });
+    this.instances.set(instanceId, {
+      ...instance,
+      status: 'ready',
+      errorMessage: null,
+      updatedAt: new Date(),
+    });
+    return true;
+  }
+
+  async recordSiteRestoreFailure(
+    jobId: string,
+    instanceId: string,
+    claim: { attempts: number; lockedAt: Date },
+    exhausted: boolean,
+    nextRunAt: Date,
+    error: string,
+    rollbackSucceeded: boolean,
+  ): Promise<boolean> {
+    const job = this.jobs.get(jobId);
+    const instance = this.instances.get(instanceId);
+    if (
+      !job || job.type !== 'restore' || job.status !== 'running' || !instance ||
+      job.attempts !== claim.attempts || job.lockedAt?.getTime() !== claim.lockedAt.getTime()
+    ) return false;
+    const now = new Date();
+    this.jobs.set(jobId, {
+      ...job,
+      status: exhausted ? 'failed' : 'queued',
+      lockedAt: null,
+      nextRunAt: exhausted ? job.nextRunAt : nextRunAt,
+      lastError: error,
+      updatedAt: now,
+    });
+    this.instances.set(instanceId, {
+      ...instance,
+      status: exhausted ? (rollbackSucceeded ? 'ready' : 'failed') : 'restoring',
+      errorMessage: exhausted && rollbackSucceeded
+        ? `Restore failed; workspace data is intact: ${error}`
+        : error,
+      updatedAt: now,
+    });
+    return true;
+  }
+
   async recordCustomDomainFailure(
     jobId: string,
     instanceId: string,
@@ -371,6 +433,7 @@ export class MemoryStore implements Store {
           ...latest,
           type: 'delete',
           siteBackupId: null,
+          rollbackSiteBackupId: null,
           status: 'queued',
           attempts: 0,
           maxAttempts,
@@ -385,6 +448,7 @@ export class MemoryStore implements Store {
           instanceId,
           type: 'delete',
           siteBackupId: null,
+          rollbackSiteBackupId: null,
           status: 'queued',
           attempts: 0,
           maxAttempts,
@@ -451,6 +515,57 @@ export class MemoryStore implements Store {
       siteBackupId: backup.id,
     });
     return backup;
+  }
+
+  async queueSiteRestore(
+    instance: Instance,
+    sourceBackupId: string,
+    actorUserId: string,
+    maxAttempts: number,
+  ): Promise<ProvisioningJob> {
+    const current = this.instances.get(instance.id);
+    const source = this.siteBackups.get(sourceBackupId);
+    if (!current || current.status !== 'ready') {
+      throw new ValidationError('Only a ready workspace can be restored');
+    }
+    if (!source || source.status !== 'completed' || source.siteName !== instance.siteName) {
+      throw new ValidationError('The selected backup is not available for this workspace');
+    }
+    const active = [...this.jobs.values()].some(
+      (job) => job.instanceId === instance.id && ['queued', 'running'].includes(job.status),
+    );
+    if (active) throw new DuplicateError('active_job_for_instance', instance.id);
+
+    const rollback = await this.createSiteBackupRecord(
+      instance.siteName,
+      instance.hostname,
+      actorUserId,
+    );
+    const now = new Date();
+    const job: ProvisioningJob = {
+      id: this.nextId('job'),
+      instanceId: instance.id,
+      type: 'restore',
+      siteBackupId: source.id,
+      rollbackSiteBackupId: rollback.id,
+      status: 'queued',
+      attempts: 0,
+      maxAttempts,
+      nextRunAt: now,
+      lockedAt: null,
+      cleanupBeforeRun: false,
+      lastError: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.jobs.set(job.id, job);
+    this.instances.set(instance.id, {
+      ...current,
+      status: 'restoring',
+      errorMessage: null,
+      updatedAt: now,
+    });
+    return job;
   }
 
   async createSiteBackupRecord(
@@ -648,6 +763,7 @@ export class MemoryStore implements Store {
       instanceId: input.instanceId,
       type: input.type ?? 'provision',
       siteBackupId: input.siteBackupId ?? null,
+      rollbackSiteBackupId: input.rollbackSiteBackupId ?? null,
       status: 'queued',
       attempts: 0,
       maxAttempts: input.maxAttempts,
@@ -724,6 +840,16 @@ export class MemoryStore implements Store {
               updatedAt: now,
             });
           }
+        } else if (job.type === 'restore') {
+          const instance = this.instances.get(job.instanceId);
+          if (instance?.status === 'restoring') {
+            this.instances.set(instance.id, {
+              ...instance,
+              status: 'failed',
+              errorMessage: 'Site restore timed out and exceeded the retry limit',
+              updatedAt: now,
+            });
+          }
         }
       } else {
         this.jobs.set(job.id, {
@@ -742,6 +868,15 @@ export class MemoryStore implements Store {
               ...instance,
               status: 'queued',
               errorMessage: 'Provisioning timed out; retrying',
+              updatedAt: now,
+            });
+          }
+        } else if (job.type === 'restore') {
+          const instance = this.instances.get(job.instanceId);
+          if (instance?.status === 'restoring') {
+            this.instances.set(instance.id, {
+              ...instance,
+              errorMessage: 'Site restore timed out; retrying',
               updatedAt: now,
             });
           }
@@ -921,6 +1056,7 @@ export class MemoryStore implements Store {
       status: 'queued',
       type: 'provision',
       siteBackupId: null,
+      rollbackSiteBackupId: null,
       attempts: 0,
       maxAttempts,
       nextRunAt: now,

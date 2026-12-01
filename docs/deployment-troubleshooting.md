@@ -298,6 +298,10 @@ For a custom domain that fails:
 3. Verify the custom route file is present.
 4. Verify the generated resolver equals `letsencrypt`.
 5. Check that Traefik and `frappe-frontend` share `dokploy-network`.
+6. If the worker reports a timed-out health check for the custom hostname, confirm
+   the latest worker is deployed. It must publish the exact-host ingress route
+   before probing the workspace's canonical hostname internally; the custom
+   hostname may not be reachable from the worker's network.
 
 ## Safe future changes
 

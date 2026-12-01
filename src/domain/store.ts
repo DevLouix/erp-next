@@ -101,6 +101,12 @@ export interface Store {
   stopProvisioning(instanceId: string, error: string): Promise<boolean>;
   deleteInstance(id: string): Promise<void>;
   queueSiteBackup(instance: Instance, actorUserId: string, maxAttempts: number): Promise<SiteBackup>;
+  queueSiteRestore(
+    instance: Instance,
+    sourceBackupId: string,
+    actorUserId: string,
+    maxAttempts: number,
+  ): Promise<ProvisioningJob>;
   createSiteBackupRecord(
     siteName: string,
     hostname: string,
@@ -146,6 +152,20 @@ export interface Store {
     jobId: string,
     instanceId: string,
     claim: { attempts: number; lockedAt: Date },
+  ): Promise<boolean>;
+  completeSiteRestoreJob(
+    jobId: string,
+    instanceId: string,
+    claim: { attempts: number; lockedAt: Date },
+  ): Promise<boolean>;
+  recordSiteRestoreFailure(
+    jobId: string,
+    instanceId: string,
+    claim: { attempts: number; lockedAt: Date },
+    exhausted: boolean,
+    nextRunAt: Date,
+    error: string,
+    rollbackSucceeded: boolean,
   ): Promise<boolean>;
   recordInstanceCredentialChangeFailure(
     jobId: string,

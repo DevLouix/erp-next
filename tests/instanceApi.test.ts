@@ -338,6 +338,54 @@ describe('POST /api/instances', () => {
   });
 });
 
+describe('POST /api/instances/:id/backups/restore', () => {
+  it('requires an exact hostname confirmation and queues a same-workspace restore', async () => {
+    ctx = await makeTestApp();
+    const { cookie, userId } = await loginAs(ctx, { sub: 'restore-owner', email: 'restore@example.test' });
+    const created = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/instances',
+      headers: { cookie },
+      payload: createPayload('Restore Workspace'),
+    });
+    const instance = created.json().instance;
+    await ctx.store.updateInstance(instance.id, { status: 'ready' });
+    await ctx.store.completeJob((await ctx.store.findLatestJobForInstance(instance.id))!.id);
+    const backup = await ctx.store.createSiteBackupRecord(instance.siteName, instance.hostname, userId);
+    await ctx.store.updateSiteBackup(backup.id, {
+      status: 'completed',
+      parts: [
+        { kind: 'database', relativePath: 'backup/db.sql.gz', sizeBytes: 10 },
+        { kind: 'public-files', relativePath: 'backup/files.tar', sizeBytes: 10 },
+        { kind: 'private-files', relativePath: 'backup/private-files.tar', sizeBytes: 10 },
+        { kind: 'site-config', relativePath: 'backup/config.json', sizeBytes: 10 },
+      ],
+      completedAt: new Date(),
+    });
+
+    const rejected = await ctx.app.inject({
+      method: 'POST',
+      url: `/api/instances/${instance.id}/backups/restore`,
+      headers: { cookie },
+      payload: { backupId: backup.id, confirmSiteName: 'wrong-hostname' },
+    });
+    expect(rejected.statusCode).toBe(400);
+
+    const accepted = await ctx.app.inject({
+      method: 'POST',
+      url: `/api/instances/${instance.id}/backups/restore`,
+      headers: { cookie },
+      payload: { backupId: backup.id, confirmSiteName: instance.hostname },
+    });
+    expect(accepted.statusCode).toBe(202);
+    expect((await ctx.store.findInstanceById(instance.id))?.status).toBe('restoring');
+    const job = await ctx.store.findLatestJobForInstance(instance.id);
+    expect(job?.type).toBe('restore');
+    expect(job?.siteBackupId).toBe(backup.id);
+    expect(job?.rollbackSiteBackupId).toBeTruthy();
+  });
+});
+
 describe('custom-domain DNS instructions', () => {
   it('returns the assigned hostname as the custom-domain CNAME target', async () => {
     ctx = await makeTestApp();

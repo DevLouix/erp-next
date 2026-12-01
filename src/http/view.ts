@@ -1,6 +1,6 @@
 import type { InstanceStatus } from '../domain/types.js';
 
-const PENDING: InstanceStatus[] = ['queued', 'provisioning', 'installing', 'configuring'];
+const PENDING: InstanceStatus[] = ['queued', 'provisioning', 'installing', 'configuring', 'restoring'];
 
 export function statusClass(status: InstanceStatus): 'ready' | 'failed' | 'pending' {
   if (status === 'ready') return 'ready';
@@ -17,6 +17,7 @@ export function statusBadge(status: InstanceStatus): string {
     ready: 'Ready',
     failed: 'Needs attention',
     deleting: 'Deleting',
+    restoring: 'Restoring',
   };
   return `<span class="badge ${statusClass(status)}">${labels[status]}</span>`;
 }

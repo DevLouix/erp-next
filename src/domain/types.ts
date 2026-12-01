@@ -11,6 +11,7 @@ export const INSTANCE_STATUSES = [
   'installing',
   'configuring',
   'deleting',
+  'restoring',
   'ready',
   'failed',
 ] as const;
@@ -20,7 +21,7 @@ export type InstanceStatus = (typeof INSTANCE_STATUSES)[number];
 export const JOB_STATUSES = ['queued', 'running', 'succeeded', 'failed'] as const;
 export type JobStatus = (typeof JOB_STATUSES)[number];
 
-export type JobType = 'provision' | 'delete' | 'backup' | 'credentials' | 'domain';
+export type JobType = 'provision' | 'delete' | 'backup' | 'restore' | 'credentials' | 'domain';
 export type CustomDomainStatus = 'pending' | 'configuring' | 'active' | 'failed' | 'removing';
 
 export const USER_ROLES = ['user', 'admin'] as const;
@@ -61,6 +62,7 @@ export interface ProvisioningJob {
   instanceId: string;
   type: JobType;
   siteBackupId: string | null;
+  rollbackSiteBackupId: string | null;
   status: JobStatus;
   attempts: number;
   maxAttempts: number;
@@ -121,6 +123,7 @@ export interface CreateJobInput {
   maxAttempts: number;
   type?: JobType;
   siteBackupId?: string | null;
+  rollbackSiteBackupId?: string | null;
 }
 
 export interface ImportInstanceInput {

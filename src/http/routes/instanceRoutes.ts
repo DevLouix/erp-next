@@ -31,6 +31,10 @@ const credentialsBody = z.object({
 const customDomainBody = z.object({
   domain: z.string().trim().min(1).max(253),
 });
+const restoreBody = z.object({
+  backupId: z.string().min(1),
+  confirmSiteName: z.string().min(1),
+});
 
 export function registerInstanceRoutes(
   app: FastifyInstance,
@@ -163,6 +167,14 @@ export function registerInstanceRoutes(
     reply.code(202).send({
       backup: { ...backup, parts: [], createdAt: backup.createdAt.toISOString(), completedAt: null },
     });
+  });
+
+  app.post('/api/instances/:id/backups/restore', { preHandler: requireAuth }, async (request, reply) => {
+    const { user } = getAuth(request);
+    const { id } = request.params as { id: string };
+    const body = restoreBody.parse(request.body ?? {});
+    await siteBackupService.requestRestore(user, id, body.backupId, body.confirmSiteName);
+    reply.code(202).header('cache-control', 'no-store, private').send({ status: 'queued' });
   });
 
   app.get(

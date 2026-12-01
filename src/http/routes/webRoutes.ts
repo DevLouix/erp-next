@@ -32,6 +32,10 @@ const customDomainFormBody = z.object({
 });
 const updateFormBody = z.object({ name: z.string().trim().min(1).max(100) });
 const deleteFormBody = z.object({ confirmSiteName: z.string().min(1) });
+const restoreFormBody = z.object({
+  backupId: z.string().min(1),
+  confirmSiteName: z.string().min(1),
+});
 const siteBackupSettingsForm = z.object({
   automaticEnabled: z.enum(['on']).optional(),
   intervalHours: z.enum(['24', '168']),
@@ -1048,6 +1052,8 @@ export function registerWebRoutes(
         }).join('')
       : '<tr><td colspan="3" class="muted">No full-site backups yet.</td></tr>';
     const backupPending = siteBackups.some((backup) => backup.status === 'queued' || backup.status === 'running');
+    const restorePending = latestJob?.type === 'restore' && ['queued', 'running'].includes(latestJob.status);
+    const restoreFailed = latestJob?.type === 'restore' && latestJob.status === 'failed';
     const credentialChangePending =
       latestJob?.type === 'credentials' && ['queued', 'running'].includes(latestJob.status);
     const credentialChangeFailed =
@@ -1127,7 +1133,33 @@ export function registerWebRoutes(
           <button class="action secondary" type="submit">Create backup</button>
         </form>
       </div>
+      ${restorePending
+        ? `<p class="muted" role="status">Restore is in progress. Your workspace will be available when verification completes.</p>`
+        : restoreFailed
+          ? `<p class="err-text">The last restore failed: ${escapeHtml(latestJob.lastError ?? 'unknown error')}. Check workspace status before trying again.</p>`
+          : ''}
       <div class="table-wrap"><table><thead><tr><th>Created</th><th>Status</th><th>Files / details</th></tr></thead><tbody>${backupRows}</tbody></table></div>
+      ${siteBackups.some((backup) => backup.status === 'completed')
+        ? `<details class="restore-details">
+          <summary>Restore this workspace from a backup</summary>
+          <p class="muted">Restoring replaces the current database and uploaded files. A safety backup is created automatically before any changes.</p>
+          <form class="row" method="post" action="/dashboard/instances/${encodeURIComponent(instance.id)}/backups/restore?tab=backups" data-confirm="This replaces current ERPNext data for ${escapeHtml(instance.hostname)}. Continue?" data-confirm-label="Restore workspace">
+            <div>
+              <label for="restoreBackupId">Backup</label>
+              <select id="restoreBackupId" name="backupId" required>
+                ${siteBackups.filter((backup) => backup.status === 'completed').map((backup) =>
+                  `<option value="${escapeHtml(backup.id)}">${backup.createdAt.toISOString()} · ${Math.ceil(backup.parts.reduce((sum, part) => sum + part.sizeBytes, 0) / 1024)} KB</option>`,
+                ).join('')}
+              </select>
+            </div>
+            <div>
+              <label for="restoreConfirmSiteName">Type ${escapeHtml(instance.hostname)} to confirm</label>
+              <input id="restoreConfirmSiteName" type="text" name="confirmSiteName" autocomplete="off" required>
+            </div>
+            <button class="action danger" type="submit" ${restorePending ? 'disabled' : ''}>Restore backup</button>
+          </form>
+        </details>`
+        : ''}
     </section>`;
     const settingsPanel = `<section class="card">
       <h3>Workspace settings</h3>
@@ -1284,6 +1316,29 @@ export function registerWebRoutes(
       await reply.redirect(instanceTabUrl(id, 'backups'), 303);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Could not start site backup';
+      await reply.redirect(instanceTabUrl(id, 'backups', { error: message }), 303);
+    }
+  });
+
+  app.post('/dashboard/instances/:id/backups/restore', { preHandler: requirePageAuth }, async (request, reply) => {
+    const { user } = getAuth(request);
+    const { id } = request.params as { id: string };
+    const parsed = restoreFormBody.safeParse(request.body ?? {});
+    if (!parsed.success) {
+      const message = parsed.error.issues[0]?.message ?? 'Select a backup and confirm the workspace hostname';
+      await reply.redirect(instanceTabUrl(id, 'backups', { error: message }), 303);
+      return;
+    }
+    try {
+      await siteBackupService.requestRestore(
+        user,
+        id,
+        parsed.data.backupId,
+        parsed.data.confirmSiteName,
+      );
+      await reply.redirect(instanceTabUrl(id, 'overview'), 303);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Could not start workspace restore';
       await reply.redirect(instanceTabUrl(id, 'backups', { error: message }), 303);
     }
   });

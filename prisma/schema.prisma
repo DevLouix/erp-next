@@ -62,6 +62,7 @@ model ProvisioningJob {
   instanceId  String    @map("instance_id")
   type        String    @default("provision")
   siteBackupId String?  @map("site_backup_id")
+  rollbackSiteBackupId String? @map("rollback_site_backup_id")
   status      String    @default("queued")
   attempts    Int       @default(0)
   maxAttempts Int       @default(5) @map("max_attempts")

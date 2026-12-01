@@ -84,6 +84,7 @@ function toJob(row: {
   instanceId: string;
   type: string;
   siteBackupId: string | null;
+  rollbackSiteBackupId: string | null;
   status: string;
   attempts: number;
   maxAttempts: number;
@@ -618,6 +619,53 @@ export class PrismaStore implements Store {
     });
   }
 
+  async queueSiteRestore(
+    instance: Instance,
+    sourceBackupId: string,
+    actorUserId: string,
+    maxAttempts: number,
+  ): Promise<ProvisioningJob> {
+    return this.prisma.$transaction(async (tx) => {
+      const current = await tx.instance.findUnique({
+        where: { id: instance.id },
+        select: { status: true },
+      });
+      if (!current || current.status !== 'ready') {
+        throw new ValidationError('Only a ready workspace can be restored');
+      }
+      const source = await tx.siteBackup.findUnique({ where: { id: sourceBackupId } });
+      if (!source || source.status !== 'completed' || source.siteName !== instance.siteName) {
+        throw new ValidationError('The selected backup is not available for this workspace');
+      }
+      const active = await tx.provisioningJob.findFirst({
+        where: { instanceId: instance.id, status: { in: ['queued', 'running'] } },
+      });
+      if (active) throw new DuplicateError('active_job_for_instance', instance.id);
+
+      const rollback = await tx.siteBackup.create({
+        data: {
+          siteName: instance.siteName,
+          hostname: instance.hostname,
+          createdByUserId: actorUserId,
+        },
+      });
+      const job = await tx.provisioningJob.create({
+        data: {
+          instanceId: instance.id,
+          type: 'restore',
+          siteBackupId: source.id,
+          rollbackSiteBackupId: rollback.id,
+          maxAttempts,
+        },
+      });
+      await tx.instance.update({
+        where: { id: instance.id },
+        data: { status: 'restoring', errorMessage: null },
+      });
+      return toJob(job);
+    });
+  }
+
   async createSiteBackupRecord(
     siteName: string,
     hostname: string,
@@ -643,6 +691,7 @@ export class PrismaStore implements Store {
       kind: part.kind,
       relativePath: part.relativePath,
       sizeBytes: part.sizeBytes,
+      ...(part.s3ObjectKey ? { s3ObjectKey: part.s3ObjectKey } : {}),
     }));
     const backup = await this.prisma.siteBackup.update({
       where: { id },
@@ -842,6 +891,7 @@ export class PrismaStore implements Store {
         maxAttempts: input.maxAttempts,
         type: input.type ?? 'provision',
         siteBackupId: input.siteBackupId ?? null,
+        rollbackSiteBackupId: input.rollbackSiteBackupId ?? null,
       },
     });
     return toJob(row);
@@ -924,6 +974,14 @@ export class PrismaStore implements Store {
               },
             });
           }
+        } else if (job.type === 'restore' && exhausted) {
+          await tx.instance.updateMany({
+            where: { id: job.instanceId, status: 'restoring' },
+            data: {
+              status: 'failed',
+              errorMessage: message,
+            },
+          });
         }
         return true;
       });
@@ -993,6 +1051,72 @@ export class PrismaStore implements Store {
         data: {
           adminPasswordCiphertext: credentials.pendingAdminPasswordCiphertext,
           pendingAdminPasswordCiphertext: null,
+        },
+      });
+      return true;
+    });
+  }
+
+  async completeSiteRestoreJob(
+    jobId: string,
+    instanceId: string,
+    claim: { attempts: number; lockedAt: Date },
+  ): Promise<boolean> {
+    return this.prisma.$transaction(async (tx) => {
+      const completed = await tx.provisioningJob.updateMany({
+        where: {
+          id: jobId,
+          instanceId,
+          type: 'restore',
+          status: 'running',
+          attempts: claim.attempts,
+          lockedAt: claim.lockedAt,
+        },
+        data: { status: 'succeeded', lockedAt: null, lastError: null },
+      });
+      if (completed.count === 0) return false;
+      await tx.instance.update({
+        where: { id: instanceId },
+        data: { status: 'ready', errorMessage: null },
+      });
+      return true;
+    });
+  }
+
+  async recordSiteRestoreFailure(
+    jobId: string,
+    instanceId: string,
+    claim: { attempts: number; lockedAt: Date },
+    exhausted: boolean,
+    nextRunAt: Date,
+    error: string,
+    rollbackSucceeded: boolean,
+  ): Promise<boolean> {
+    return this.prisma.$transaction(async (tx) => {
+      const updated = await tx.provisioningJob.updateMany({
+        where: {
+          id: jobId,
+          instanceId,
+          type: 'restore',
+          status: 'running',
+          attempts: claim.attempts,
+          lockedAt: claim.lockedAt,
+        },
+        data: {
+          status: exhausted ? 'failed' : 'queued',
+          lockedAt: null,
+          nextRunAt: exhausted ? undefined : nextRunAt,
+          lastError: error,
+        },
+      });
+      if (updated.count === 0) return false;
+      await tx.instance.update({
+        where: { id: instanceId },
+        data: {
+          status: exhausted ? (rollbackSucceeded ? 'ready' : 'failed') : 'restoring',
+          errorMessage: exhausted && rollbackSucceeded
+            ? `Restore failed; workspace data is intact: ${error}`
+            : error,
         },
       });
       return true;

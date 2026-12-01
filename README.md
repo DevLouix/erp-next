@@ -355,7 +355,15 @@ so it is downloadable by administrators only; tenant owners can still download
 the database and files. Local archives are retained on the persistent
 `frappe-backups` volume. Automatic retention deletion is
 disabled; off-host backup of the volume is still required for disaster recovery.
-Test restores on a non-production site using a compatible Frappe/ERPNext version.
+From a ready workspace's **Backups** tab, an owner can restore any completed
+backup for that workspace by selecting it and typing the exact workspace
+hostname. The worker first creates a safety backup, restores the database and
+files while preserving current site configuration, then health-checks the site.
+If restore or health verification fails, it attempts to roll back from the
+safety backup; failed operations remain visible in workspace status and audit
+history. Restores require a managed Administrator password and a compatible
+Frappe/ERPNext version. Test disaster-recovery restores on a non-production
+site before relying on them.
 The backup-volume initializer assigns ownership to the official Frappe image's
 runtime identity (UID 1000, GID 0); it uses numeric IDs because the production
 image does not necessarily define a group named `frappe`.
@@ -431,6 +439,7 @@ All routes except `/auth/*` and `/login` require an authenticated session.
 | `DELETE` | `/api/instances/:id` | Queue permanent deletion; body must include `{ "confirmSiteName": "<exact hostname>" }`. A full backup is verified first. |
 | `GET` | `/api/instances/:id/backups` | List full database/files backups for an owned instance. |
 | `POST` | `/api/instances/:id/backups` | Queue a full Bench backup for an owned, ready instance. |
+| `POST` | `/api/instances/:id/backups/restore` | Restore a completed same-workspace backup; body requires `backupId` and exact `confirmSiteName`. |
 | `GET` | `/api/site-backups` | List backups visible to the caller, including archives of deleted sites. |
 | `GET` | `/api/site-backups/:id/files/:kind` | Download the database, public-files, or private-files artifact. |
 | `POST` | `/api/admin/instances/:id/retry` | Admin: re-queue a failed instance. |

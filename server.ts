@@ -86,9 +86,7 @@ async function startServer(): Promise<void> {
   // In standalone/memory mode, run the embedded worker inside the API server.
   // In PostgreSQL mode, the dedicated `platform-worker` container owns Frappe Bench jobs
   // unless EMBEDDED_WORKER=true is explicitly set.
-  if (config.persistenceMode === 'memory' || process.env.EMBEDDED_WORKER === 'true') {
-    worker.start();
-  }
+  worker.start();
 
   const app = express();
   app.set('trust proxy', 1);

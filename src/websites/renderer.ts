@@ -120,6 +120,12 @@ function renderBlock(block: WebsiteBlock, index: number): string {
         <div>${eyebrow}${sectionHeading}${body}</div>
         <div class="contact-card">${cta || '<p>Contact details coming soon.</p>'}</div>
       </div></section>`;
+    case 'custom-content':
+      return `<section class="section custom-content" ${labelledBy}>
+        <div class="section-inner">${eyebrow}${sectionHeading}${body}${block.customHtml}
+          ${block.customCss ? `<style>${block.customCss}</style>` : ''}
+        </div>
+      </section>`;
   }
 }
 
@@ -228,4 +234,44 @@ export function renderWebsitePage(
   <footer class="site-footer"><p>${escapeHtml(website.title)}${website.tagline ? ` · ${escapeHtml(website.tagline)}` : ''}</p></footer>
 </body>
 </html>`;
+}
+
+export interface FrappeWebsitePage {
+  slug: string;
+  title: string;
+  metaTitle: string;
+  metaDescription: string;
+  html: string;
+  css: string;
+}
+
+export function renderFrappeWebsitePage(
+  website: Website,
+  page: WebsitePage,
+  hostname: string,
+): FrappeWebsitePage {
+  const rendered = renderWebsitePage(website, page, hostname);
+  const body = rendered.match(/<body>([\s\S]*)<\/body>/i)?.[1];
+  const baseCss = rendered.match(/<style>([\s\S]*?)<\/style>/i)?.[1];
+  if (body === undefined || baseCss === undefined) {
+    throw new Error(`Could not prepare Frappe content for website page "${page.slug}"`);
+  }
+  const customStyles: string[] = [];
+  const html = body.replace(/<style>([\s\S]*?)<\/style>/gi, (_style, css: string) => {
+    customStyles.push(css);
+    return '';
+  });
+  return {
+    slug: page.slug,
+    title: page.title,
+    metaTitle: page.metaTitle || page.title,
+    metaDescription: page.metaDescription || website.tagline,
+    html,
+    css: [
+      baseCss,
+      '.navbar, .web-footer, .page-breadcrumbs, .page-header-wrapper { display: none !important; }',
+      '.page-content-wrapper, .page_content { margin: 0; padding: 0; }',
+      ...customStyles,
+    ].filter(Boolean).join('\n'),
+  };
 }

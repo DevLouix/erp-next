@@ -118,8 +118,21 @@ describe('BenchClient command construction', () => {
     const root = await mkdtemp(join(tmpdir(), 'erpnext-website-test-'));
     const site = 'website-acme.apps.example.test';
     const websitePath = join(root, 'sites', site, 'www');
+    const privatePath = join(root, 'sites', site, 'private');
     await mkdir(websitePath, { recursive: true });
-    const client = new BenchClient(new RecordingRunner(), {
+    await mkdir(privatePath, { recursive: true });
+    const runner = new RecordingRunner();
+    const importedBatches: unknown[][] = [];
+    const record = runner.run.bind(runner);
+    runner.run = async (file, args, options) => {
+      if (args[2] === 'import-doc' && args[3]) {
+        importedBatches.push(
+          JSON.parse(await readFile(join(args[3], 'website-documents.json'), 'utf8')) as unknown[],
+        );
+      }
+      return record(file, args, options);
+    };
+    const client = new BenchClient(runner, {
       benchBin: 'bench',
       benchPath: root,
       mariadbRootPassword: SECRETS.root,
@@ -129,19 +142,34 @@ describe('BenchClient command construction', () => {
 
     try {
       await client.publishWebsite(site, [
-        { slug: 'home', html: '<main data-website-page="home">Home</main>' },
-        { slug: 'about', html: '<main data-website-page="about">About</main>' },
+        { slug: 'home', title: 'Home', metaTitle: 'Home', metaDescription: '', css: '', html: '<main data-website-page="home">Home</main>' },
+        { slug: 'about', title: 'About', metaTitle: 'About', metaDescription: '', css: '', html: '<main data-website-page="about">About</main>' },
       ]);
-      expect(await readFile(join(websitePath, 'index.html'), 'utf8')).toContain('data-website-page="home"');
-      expect(await readFile(join(websitePath, 'about.html'), 'utf8')).toContain('data-website-page="about"');
+      expect(runner.calls[0]?.args.slice(0, 3)).toEqual([
+        '--site',
+        site,
+        'import-doc',
+      ]);
+      expect(importedBatches[0]).toEqual(expect.arrayContaining([
+          expect.objectContaining({ doctype: 'Website Settings', home_page: 'home' }),
+          expect.objectContaining({ doctype: 'Web Page', route: 'home', published: 1 }),
+          expect.objectContaining({ doctype: 'Web Page', route: 'about', published: 1 }),
+      ]));
 
       await client.publishWebsite(site, [
-        { slug: 'home', html: '<main data-website-page="home">Updated</main>' },
+        { slug: 'home', title: 'Home', metaTitle: 'Home', metaDescription: '', css: '', html: '<main data-website-page="home">Updated</main>' },
       ]);
-      await expect(readFile(join(websitePath, 'about.html'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(runner.calls[1]?.args[2]).toBe('import-doc');
+      expect(importedBatches[1]).toEqual(expect.arrayContaining([
+        expect.objectContaining({ doctype: 'Web Page', route: 'about', published: 0 }),
+      ]));
       await expect(
-        client.publishWebsite(site, [{ slug: '../outside', html: 'unsafe' }]),
+        client.publishWebsite(site, [{
+          slug: '../outside', title: 'Unsafe', metaTitle: '', metaDescription: '', css: '', html: 'unsafe',
+        }]),
       ).rejects.toThrow('invalid or duplicate page URL');
+      expect(await readFile(join(websitePath, '.platform-pages.json'), 'utf8'))
+        .toBe(JSON.stringify({ files: [], pendingDelete: [], pages: ['home'] }));
     } finally {
       await rm(root, { recursive: true, force: true });
     }

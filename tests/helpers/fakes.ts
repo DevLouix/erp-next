@@ -9,6 +9,7 @@ import type { HealthWaiter } from '../../src/provisioning/worker.js';
 import type { SiteBackupPart } from '../../src/domain/types.js';
 import type { SiteBackupSettings } from '../../src/domain/types.js';
 import type { DomainIngress } from '../../src/provisioning/domainIngress.js';
+import type { FrappeWebsitePage } from '../../src/websites/renderer.js';
 
 /** A scriptable stand-in for Truemoi that never touches the network. */
 export class FakeIdentityProvider implements IdentityProvider {
@@ -82,7 +83,7 @@ export interface BenchCall {
 /** Records bench operations and can be told to fail specific steps. */
 export class FakeBench implements ProvisioningBench {
   calls: BenchCall[] = [];
-  publishedWebsites: Array<{ siteName: string; pages: Array<{ slug: string; html: string }> }> = [];
+  publishedWebsites: Array<{ siteName: string; pages: FrappeWebsitePage[] }> = [];
   installedApps = new Set<string>();
   failOn: Set<string> = new Set();
   failNext = new Map<string, number>();
@@ -109,7 +110,7 @@ export class FakeBench implements ProvisioningBench {
     this.maybeFail('ensureWebsiteSite');
   }
 
-  async publishWebsite(siteName: string, pages: Array<{ slug: string; html: string }>): Promise<void> {
+  async publishWebsite(siteName: string, pages: FrappeWebsitePage[]): Promise<void> {
     this.calls.push({ op: 'publish-website', args: [siteName, pages.map((page) => page.slug)] });
     this.publishedWebsites.push({ siteName, pages });
     this.maybeFail('publishWebsite');

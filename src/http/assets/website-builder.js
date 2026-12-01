@@ -56,6 +56,8 @@
             ctaHref: value('ctaHref'),
             imageUrl: value('imageUrl'),
             imageAlt: value('imageAlt'),
+            customHtml: value('customHtml'),
+            customCss: value('customCss'),
             items,
           };
         });

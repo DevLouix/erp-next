@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { sanitizeWebsiteCss, sanitizeWebsiteHtml } from './customContent.js';
 
 export const WEBSITE_BLOCK_TYPES = [
   'hero',
@@ -12,6 +13,7 @@ export const WEBSITE_BLOCK_TYPES = [
   'faq',
   'cta',
   'contact',
+  'custom-content',
 ] as const;
 
 export const WEBSITE_TEMPLATES = [
@@ -53,8 +55,23 @@ export const websiteBlockSchema = z.object({
     'Images must use an HTTPS URL',
   ),
   imageAlt: z.string().trim().max(240).default(''),
+  customHtml: z.string().max(8000).default(''),
+  customCss: z.string().max(4000).default('').transform((value, context) => {
+    try {
+      return sanitizeWebsiteCss(value);
+    } catch (error) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: error instanceof Error ? error.message : 'Custom CSS is invalid',
+      });
+      return z.NEVER;
+    }
+  }),
   items: z.array(blockItemSchema).max(16),
-});
+}).transform((block) => ({
+  ...block,
+  customHtml: sanitizeWebsiteHtml(block.customHtml),
+}));
 export type WebsiteBlock = z.infer<typeof websiteBlockSchema>;
 
 export const websitePageSchema = z.object({
@@ -140,6 +157,7 @@ export function newWebsiteBlock(type: WebsiteBlockType, id: string): WebsiteBloc
     faq: 'Frequently asked questions',
     cta: 'Ready to get started?',
     contact: 'Let’s talk',
+    'custom-content': 'Custom content',
   };
   return {
     id,
@@ -151,6 +169,8 @@ export function newWebsiteBlock(type: WebsiteBlockType, id: string): WebsiteBloc
     ctaHref: '',
     imageUrl: '',
     imageAlt: '',
+    customHtml: '',
+    customCss: '',
     items: [],
   };
 }

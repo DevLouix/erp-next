@@ -1,7 +1,7 @@
 import { createReadStream } from 'node:fs';
 import { createWriteStream } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { chmod, copyFile, lstat, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -9,6 +9,7 @@ import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3
 import type { CommandRunner, CommandResult } from './commands.js';
 import { BenchCommandError, redact } from './commands.js';
 import type { SiteBackupPart, SiteBackupSettings } from '../domain/types.js';
+import type { FrappeWebsitePage } from '../websites/renderer.js';
 
 export interface BenchConfig {
   benchBin: string;
@@ -20,19 +21,22 @@ export interface BenchConfig {
   backupPath?: string;
 }
 
-function parseWebsiteManifest(value: unknown): { files: string[]; pendingDelete: string[] } {
+function parseWebsiteManifest(value: unknown): { files: string[]; pendingDelete: string[]; pages: string[] } {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new Error('Website publish manifest is invalid');
   }
-  const manifest = value as { files?: unknown; pendingDelete?: unknown };
+  const manifest = value as { files?: unknown; pendingDelete?: unknown; pages?: unknown };
   const pendingDelete = manifest.pendingDelete ?? [];
   const validFiles = (files: unknown): files is string[] =>
     Array.isArray(files) &&
     files.every((file) => typeof file === 'string' && /^(?:index|[a-z0-9]+(?:-[a-z0-9]+)*)\.html$/.test(file));
-  if (!validFiles(manifest.files) || !validFiles(pendingDelete)) {
+  const pages = manifest.pages ?? [];
+  const validPages = Array.isArray(pages) &&
+    pages.every((page) => typeof page === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(page));
+  if (!validFiles(manifest.files) || !validFiles(pendingDelete) || !validPages) {
     throw new Error('Website publish manifest contains invalid file names');
   }
-  return { files: manifest.files, pendingDelete };
+  return { files: manifest.files, pendingDelete, pages };
 }
 
 /**
@@ -156,7 +160,7 @@ export class BenchClient {
 
   async publishWebsite(
     siteName: string,
-    pages: Array<{ slug: string; html: string }>,
+    pages: FrappeWebsitePage[],
   ): Promise<void> {
     this.assertSafeSiteName(siteName);
     const unique = new Set<string>();
@@ -169,13 +173,16 @@ export class BenchClient {
         throw new Error(`Website HTML did not contain the expected page marker for ${page.slug}`);
       }
     }
+    if (!unique.has('home')) {
+      throw new Error('Website publish must include a published homepage');
+    }
 
     const sitePath = join(this.config.benchPath, 'sites', siteName);
     const siteDirectory = await lstat(sitePath);
     if (!siteDirectory.isDirectory() || siteDirectory.isSymbolicLink()) {
       throw new Error(`Website site path is not a regular directory: ${siteName}`);
     }
-    const wwwPath = join(this.config.benchPath, 'sites', siteName, 'www');
+    const wwwPath = join(sitePath, 'www');
     await mkdir(wwwPath, { recursive: true, mode: 0o755 });
     const directory = await lstat(wwwPath);
     if (!directory.isDirectory() || directory.isSymbolicLink()) {
@@ -183,33 +190,78 @@ export class BenchClient {
     }
     const manifestPath = join(wwwPath, '.platform-pages.json');
     const previous = await this.readWebsiteManifest(manifestPath);
-    const pageFiles = pages.map((page) => ({
-      name: page.slug === 'home' ? 'index.html' : `${page.slug}.html`,
-      html: page.html,
-    }));
-    if (!pageFiles.some((page) => page.name === 'index.html')) {
-      pageFiles.push({
-        name: 'index.html',
-        html: '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="robots" content="noindex"><title>Website unavailable</title></head><body><main><h1>This website is not published</h1></main></body></html>',
+    const previousSlugs = new Set([
+      ...previous.pages,
+      ...[...previous.files, ...previous.pendingDelete].map((filename) =>
+        filename === 'index.html' ? 'home' : filename.slice(0, -'.html'.length)),
+    ]);
+    const documents = [
+      {
+        doctype: 'Website Settings',
+        name: 'Website Settings',
+        home_page: 'home',
+      },
+      ...pages.map((page) => ({
+        doctype: 'Web Page',
+        name: `platform-website-${page.slug}`,
+        title: page.title,
+        route: page.slug,
+        published: 1,
+        content_type: 'HTML',
+        main_section_html: page.html,
+        show_title: 0,
+        full_width: 1,
+        insert_style: 1,
+        css: page.css,
+        javascript: '',
+        meta_title: page.metaTitle,
+        meta_description: page.metaDescription,
+      })),
+      ...[...previousSlugs]
+        .filter((slug) => !unique.has(slug))
+        .map((slug) => ({
+          doctype: 'Web Page',
+          name: `platform-website-${slug}`,
+          title: slug,
+          route: slug,
+          published: 0,
+          content_type: 'HTML',
+          main_section_html: '',
+          javascript: '',
+        })),
+    ];
+    const privatePath = join(sitePath, 'private');
+    const privateStats = await lstat(privatePath);
+    if (!privateStats.isDirectory() || privateStats.isSymbolicLink()) {
+      throw new Error(`Website private directory is not a regular directory: ${siteName}`);
+    }
+    const filesPath = join(privatePath, 'files');
+    await mkdir(filesPath, { recursive: true, mode: 0o750 });
+    const filesStats = await lstat(filesPath);
+    if (!filesStats.isDirectory() || filesStats.isSymbolicLink()) {
+      throw new Error(`Website private files directory is not a regular directory: ${siteName}`);
+    }
+    const importPath = await mkdtemp(join(filesPath, '.platform-website-import-'));
+    try {
+      await writeFile(join(importPath, 'website-documents.json'), JSON.stringify(documents), {
+        encoding: 'utf8',
+        mode: 0o600,
+        flag: 'wx',
       });
+      const imported = await this.bench(['--site', siteName, 'import-doc', importPath]);
+      this.assertOk(imported, `Publishing native Frappe pages for ${siteName}`);
+    } finally {
+      await rm(importPath, { recursive: true, force: true });
     }
-    const currentFiles = pageFiles.map((page) => page.name);
-    const pendingDelete = [...new Set([
-      ...previous.pendingDelete,
-      ...previous.files.filter((file) => !currentFiles.includes(file)),
-    ])];
 
-    for (const page of pageFiles) {
-      await this.atomicWrite(join(wwwPath, page.name), page.html);
-    }
-    await this.atomicWrite(
-      manifestPath,
-      JSON.stringify({ files: currentFiles, pendingDelete }),
-    );
-    for (const filename of pendingDelete) {
+    for (const filename of [...new Set([...previous.files, ...previous.pendingDelete])]) {
       await rm(join(wwwPath, filename), { force: true });
     }
-    await this.atomicWrite(manifestPath, JSON.stringify({ files: currentFiles, pendingDelete: [] }));
+    await this.atomicWrite(manifestPath, JSON.stringify({
+      files: [],
+      pendingDelete: [],
+      pages: [...unique],
+    }));
   }
 
   private assertSafeSiteName(siteName: string): void {
@@ -218,7 +270,9 @@ export class BenchClient {
     }
   }
 
-  private async readWebsiteManifest(path: string): Promise<{ files: string[]; pendingDelete: string[] }> {
+  private async readWebsiteManifest(
+    path: string,
+  ): Promise<{ files: string[]; pendingDelete: string[]; pages: string[] }> {
     try {
       const metadata = await lstat(path);
       if (!metadata.isFile() || metadata.isSymbolicLink()) {
@@ -228,7 +282,7 @@ export class BenchClient {
       return parseWebsiteManifest(parsed);
     } catch (err) {
       if (err instanceof Error && 'code' in err && err.code === 'ENOENT') {
-        return { files: [], pendingDelete: [] };
+        return { files: [], pendingDelete: [], pages: [] };
       }
       throw err;
     }

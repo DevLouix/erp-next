@@ -78,6 +78,8 @@ function blockEditor(website: Website, page: WebsitePage, busy: boolean): string
       </div>
       <label>Image URL (HTTPS)<input name="imageUrl" type="url" maxlength="2048" value="${escapeHtml(block.imageUrl)}" placeholder="https://…"></label>
       <label>Image description<input name="imageAlt" maxlength="240" value="${escapeHtml(block.imageAlt)}" placeholder="Describe the image for visitors using assistive technology"></label>
+      ${block.type === 'custom-content' ? `<label>Safe HTML<textarea name="customHtml" maxlength="8000" rows="10" spellcheck="false">${escapeHtml(block.customHtml)}</textarea><span class="muted">Scripts, forms, embeds, event handlers, and unsafe links are removed.</span></label>
+      <label>Scoped CSS<textarea name="customCss" maxlength="4000" rows="8" spellcheck="false">${escapeHtml(block.customCss)}</textarea><span class="muted">CSS must target content under .custom-content. External resources and at-rules are not supported.</span></label>` : ''}
       <div data-website-items>${items}</div>
       <button class="action secondary" type="button" data-website-item-add ${busy ? 'disabled' : ''}>Add content item</button>
     </fieldset>`;

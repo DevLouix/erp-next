@@ -6,9 +6,9 @@ import { testConfig } from '../src/config.js';
 import { InstanceService } from '../src/instances/instanceService.js';
 import { silentLogger } from '../src/lib/logger.js';
 import { ProvisioningWorker } from '../src/provisioning/worker.js';
-import { renderWebsitePage } from '../src/websites/renderer.js';
+import { renderFrappeWebsitePage, renderWebsitePage } from '../src/websites/renderer.js';
 import { createTemplatePages } from '../src/websites/templates.js';
-import { websitePageSchema } from '../src/websites/types.js';
+import { newWebsiteBlock, websiteBlockSchema, websitePageSchema } from '../src/websites/types.js';
 import { WebsiteService, type WebsiteDns } from '../src/websites/websiteService.js';
 import { FakeBench, FakeDomainIngress, FakeHealth } from './helpers/fakes.js';
 
@@ -233,8 +233,10 @@ describe('dedicated Frappe website lifecycle', () => {
     expect(ingress.surfaces).toContain('website');
     expect(health.websitePages).toContainEqual({ hostname: 'www.acme.com', slug: 'home' });
     expect((await store.findWebsiteByInstanceId(instance.id))?.customDomainStatus).toBe('active');
-    expect(bench.publishedWebsites.at(-1)?.pages[0]?.html)
-      .toContain('<link rel="canonical" href="https://www.acme.com/">');
+    expect(bench.calls).toContainEqual({
+      op: 'set-hostname',
+      args: [published.siteName, 'www.acme.com'],
+    });
     const activeWebsite = (await store.findWebsiteByInstanceId(instance.id))!;
     const home = activeWebsite.pages.find((page) => page.slug === 'home')!;
     await expect(websites.unpublishPage(owner, activeWebsite.id, home.id, activeWebsite.version))
@@ -248,8 +250,10 @@ describe('dedicated Frappe website lifecycle', () => {
       op: 'remove-domain',
       args: [published.siteName, 'www.acme.com'],
     });
-    expect(bench.publishedWebsites.at(-1)?.pages[0]?.html)
-      .toContain(`<link rel="canonical" href="https://${published.hostname}/">`);
+    expect(bench.calls).toContainEqual({
+      op: 'set-hostname',
+      args: [published.siteName, published.hostname],
+    });
     expect((await store.findWebsiteByInstanceId(instance.id))?.customDomain).toBeNull();
   });
 
@@ -404,5 +408,44 @@ describe('dedicated Frappe website lifecycle', () => {
     const contact = pages.find((page) => page.slug === 'home')!;
     expect(() => websitePageSchema.parse(contact)).not.toThrow();
     expect(() => websitePageSchema.parse({ ...contact, slug: 'assets' })).toThrow('reserved');
+  });
+
+  it('sanitizes custom HTML and accepts only scoped, resource-free CSS', async () => {
+    const instance = await seedReadyInstance();
+    const website = await websites.create(owner, instance.id, 'professional-services');
+    const home = website.pages.find((page) => page.slug === 'home')!;
+    const customBlock = websiteBlockSchema.parse({
+      ...newWebsiteBlock('custom-content', 'custom-1'),
+      customHtml: '<p onclick="alert(1)">Safe copy <script>alert(2)</script><a href="javascript:alert(3)">link</a></p>',
+      customCss: '.custom-content .custom-callout { color: #17231f; padding: 1rem; }',
+    });
+    const html = renderWebsitePage({
+      ...website,
+      pages: [{ ...home, draftBlocks: [customBlock] }],
+    }, { ...home, draftBlocks: [customBlock] }, website.hostname, true);
+
+    expect(html).toContain('Safe copy');
+    expect(html).not.toContain('<script>alert(2)');
+    expect(html).not.toContain('onclick');
+    expect(html).not.toContain('javascript:');
+    expect(html).toContain('.custom-content .custom-callout');
+    expect(() => websiteBlockSchema.parse({
+      ...newWebsiteBlock('custom-content', 'custom-2'),
+      customCss: 'body { background-color: red; }',
+    })).toThrow('scoped to .custom-content');
+    expect(() => websiteBlockSchema.parse({
+      ...newWebsiteBlock('custom-content', 'custom-3'),
+      customCss: '.custom-content { background-color: url(https://example.test/x); }',
+    })).toThrow('not allowed');
+
+    const nativeHome = { ...home, status: 'published' as const, publishedBlocks: [customBlock] };
+    const nativePage = renderFrappeWebsitePage({
+      ...website,
+      pages: [nativeHome],
+    }, nativeHome, website.hostname);
+    expect(nativePage.html).toContain('data-website-page="home"');
+    expect(nativePage.html).not.toContain('<!doctype');
+    expect(nativePage.css).toContain('.custom-content .custom-callout');
+    expect(nativePage.title).toBe(home.title);
   });
 });

@@ -7,13 +7,14 @@ import { consoleLogger } from '../lib/logger.js';
 import { redact } from './commands.js';
 import { decryptCredential } from '../admin/credentialEncryption.js';
 import type { DomainIngress } from './domainIngress.js';
-import { renderWebsitePage } from '../websites/renderer.js';
+import { renderFrappeWebsitePage } from '../websites/renderer.js';
+import type { FrappeWebsitePage } from '../websites/renderer.js';
 
 /** The Bench operations the worker needs. `BenchClient` implements this. */
 export interface ProvisioningBench {
   newSite(siteName: string, adminPassword?: string): Promise<unknown>;
   ensureWebsiteSite(siteName: string, hostname: string, adminPassword: string): Promise<void>;
-  publishWebsite(siteName: string, pages: Array<{ slug: string; html: string }>): Promise<void>;
+  publishWebsite(siteName: string, pages: FrappeWebsitePage[]): Promise<void>;
   setAdminPassword(siteName: string, password: string): Promise<void>;
   ensureAppInstalled(siteName: string, app: string): Promise<void>;
   setHostname(siteName: string, hostname: string): Promise<void>;
@@ -339,12 +340,11 @@ export class ProvisioningWorker {
   private renderPublishedWebsitePages(
     website: Website,
     canonicalHostname?: string,
-  ): Array<{ slug: string; html: string }> {
+  ): FrappeWebsitePage[] {
     return website.pages
       .filter((page) => page.status === 'published' && page.publishedBlocks)
       .map((page) => ({
-        slug: page.slug,
-        html: renderWebsitePage(
+        ...renderFrappeWebsitePage(
           website,
           page,
           canonicalHostname ??
@@ -414,6 +414,7 @@ export class ProvisioningWorker {
         if (!website) throw new Error('Website no longer exists');
         await this.deps.health.waitForHealthy(website.hostname);
       }
+      await this.deps.bench.setHostname(website.siteName, isRemoval ? website.hostname : domain);
       await this.deps.bench.publishWebsite(
         website.siteName,
         this.renderPublishedWebsitePages(website, isRemoval ? website.hostname : domain),

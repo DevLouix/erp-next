@@ -7,9 +7,11 @@ import {
   createInstanceSchema,
   createWebsiteSchema,
   domainBodySchema,
+  installAppSchema,
   restoreBackupSchema,
   rotateCredentialsSchema,
   updateInstanceSchema,
+  updateScalingSchema,
   WEBSITE_TEMPLATES,
 } from '../../shared/validation.js';
 import { AppError, ForbiddenError, NotFoundError, UnauthorizedError } from '../core/errors.js';
@@ -20,6 +22,7 @@ import type { UnitOfWork } from '../repositories/interfaces.js';
 import type { AdminService } from '../services/adminService.js';
 import type { BackupService } from '../services/backupService.js';
 import type { InstanceService } from '../services/instanceService.js';
+import type { WebhookService } from '../services/webhookService.js';
 import type { WebsiteService } from '../services/websiteService.js';
 
 export interface ApiRouterDeps {
@@ -30,6 +33,7 @@ export interface ApiRouterDeps {
   websiteService: WebsiteService;
   backupService: BackupService;
   adminService: AdminService;
+  webhookService: WebhookService;
   baseDomain: string;
 }
 
@@ -174,12 +178,13 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
     wrap(async (req, res) => {
       const actor = await resolveActor(req);
       const instance = await deps.instanceService.getFor(actor, req.params.id);
-      const [latestJob, website, backups] = await Promise.all([
+      const [latestJob, jobs, website, backups] = await Promise.all([
         deps.uow.jobs.findLatestForInstance(instance.id),
+        deps.uow.jobs.listByInstance(instance.id),
         deps.websiteService.getForInstance(actor, instance.id),
         deps.backupService.listSiteBackupsForInstance(actor, instance.id),
       ]);
-      res.json({ instance, latestJob, website, backups });
+      res.json({ instance, latestJob, jobs, website, backups });
     }),
   );
 
@@ -189,6 +194,26 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
       const actor = await resolveActor(req);
       const body = updateInstanceSchema.parse(req.body ?? {});
       const instance = await deps.instanceService.rename(actor, req.params.id, body.companyName);
+      res.json({ instance });
+    }),
+  );
+
+  router.post(
+    '/instances/:id/apps',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const body = installAppSchema.parse(req.body ?? {});
+      const instance = await deps.instanceService.installApp(actor, req.params.id, body.appId);
+      res.status(202).json({ instance });
+    }),
+  );
+
+  router.patch(
+    '/instances/:id/scaling',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const body = updateScalingSchema.parse(req.body ?? {});
+      const instance = await deps.instanceService.updateScaling(actor, req.params.id, body.tier);
       res.json({ instance });
     }),
   );
@@ -562,6 +587,52 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
       const limit = Number(req.query.limit ?? 100);
       const entries = await deps.adminService.listAudit(actor, Number.isFinite(limit) ? limit : 100);
       res.json({ entries });
+    }),
+  );
+
+  router.get(
+    '/webhooks',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const webhooks = await deps.webhookService.list(actor);
+      res.json({ webhooks });
+    }),
+  );
+
+  router.post(
+    '/webhooks',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const created = await deps.webhookService.create(actor, req.body ?? {});
+      res.status(201).json(created);
+    }),
+  );
+
+  router.post(
+    '/webhooks/:id/test',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const result = await deps.webhookService.testDispatch(actor, req.params.id);
+      res.json(result);
+    }),
+  );
+
+  router.patch(
+    '/webhooks/:id',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const body = z.object({ active: z.boolean() }).parse(req.body ?? {});
+      const webhook = await deps.webhookService.toggle(actor, req.params.id, body.active);
+      res.json({ webhook });
+    }),
+  );
+
+  router.delete(
+    '/webhooks/:id',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      await deps.webhookService.delete(actor, req.params.id);
+      res.status(204).send();
     }),
   );
 

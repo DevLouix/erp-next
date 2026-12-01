@@ -3,7 +3,9 @@ import type {
   BackupSnapshot,
   BackupSnapshotMeta,
   CustomDomainStatus,
+  ErpAppId,
   Instance,
+  InstanceResources,
   InstanceStatus,
   JobType,
   PlatformSnapshot,
@@ -13,6 +15,7 @@ import type {
   SiteBackupSettings,
   User,
   UserRole,
+  WebhookSubscription,
   Website,
   WebsiteDomainAlias,
   WebsitePage,
@@ -47,6 +50,8 @@ export interface UpdateInstanceData {
   customDomainError?: string | null;
   adminPasswordCiphertext?: string | null;
   pendingAdminPasswordCiphertext?: string | null;
+  installedApps?: ErpAppId[];
+  resources?: InstanceResources;
 }
 
 export interface CreateJobData {
@@ -56,6 +61,7 @@ export interface CreateJobData {
   siteBackupId?: string | null;
   rollbackSiteBackupId?: string | null;
   aliasId?: string | null;
+  appId?: ErpAppId | null;
   cleanupBeforeRun?: boolean;
 }
 
@@ -123,6 +129,7 @@ export interface InstanceRepository {
 
 export interface JobQueueRepository {
   listAll(): Promise<ProvisioningJob[]>;
+  listByInstance(instanceId: string): Promise<ProvisioningJob[]>;
   findById(id: string): Promise<ProvisioningJob | null>;
   findLatestForInstance(instanceId: string): Promise<ProvisioningJob | null>;
   enqueue(data: CreateJobData): Promise<ProvisioningJob>;
@@ -189,6 +196,15 @@ export interface AuditRepository {
   list(limit: number): Promise<AuditLogEntry[]>;
 }
 
+export interface WebhookRepository {
+  list(): Promise<WebhookSubscription[]>;
+  findById(id: string): Promise<(WebhookSubscription & { signingSecret: string }) | null>;
+  create(input: { name: string; url: string; events: string[]; signingSecret: string }): Promise<WebhookSubscription>;
+  recordDelivery(id: string, statusCode: number): Promise<void>;
+  toggle(id: string, active: boolean): Promise<WebhookSubscription>;
+  delete(id: string): Promise<void>;
+}
+
 /**
  * Unified Unit of Work exposing cleanly separated bounded repositories.
  * Replaces the monolithic 60-method `Store` interface from legacy `src/domain/store.ts`.
@@ -200,4 +216,5 @@ export interface UnitOfWork {
   websites: WebsiteRepository;
   backups: BackupRepository;
   audit: AuditRepository;
+  webhooks: WebhookRepository;
 }

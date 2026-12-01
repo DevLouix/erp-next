@@ -1,6 +1,10 @@
 import { randomBytes } from 'node:crypto';
-import type { Instance, User } from '../../shared/types.js';
-import { deriveSiteNaming, normalizeCustomDomain } from '../../shared/validation.js';
+import type { ErpAppId, Instance, ScalingTier, User } from '../../shared/types.js';
+import {
+  deriveSiteNaming,
+  normalizeCustomDomain,
+  SCALING_TIER_SPECS,
+} from '../../shared/validation.js';
 import { decryptCredential, encryptCredential } from '../core/crypto.js';
 import { DuplicateError, ForbiddenError, NotFoundError, ValidationError } from '../core/errors.js';
 import type { DomainEventBus } from '../core/eventBus.js';
@@ -317,6 +321,56 @@ export class InstanceService {
       targetId: instance.id,
       summary: `Queued safe decommission for ${instance.hostname}`,
       metadata: { hostname: instance.hostname },
+    });
+    return updated;
+  }
+
+  async installApp(user: User, id: string, appId: ErpAppId): Promise<Instance> {
+    const instance = await this.getFor(user, id);
+    if (instance.status !== 'ready') {
+      throw new ValidationError('Workspace must be ready before installing Frappe apps');
+    }
+    if (instance.installedApps.includes(appId)) {
+      throw new ValidationError(`App "${appId}" is already installed on this workspace`);
+    }
+    await this.uow.jobs.enqueue({
+      instanceId: instance.id,
+      type: 'install-app',
+      appId,
+      maxAttempts: this.config.maxAttempts,
+    });
+    await this.eventBus.emit({
+      type: 'instance.app_install_queued',
+      module: 'instances',
+      actorUserId: user.id,
+      targetType: 'instance',
+      targetId: instance.id,
+      summary: `Queued Frappe app "${appId}" installation on ${instance.hostname}`,
+      metadata: { appId, hostname: instance.hostname },
+    });
+    return instance;
+  }
+
+  async updateScaling(user: User, id: string, tier: ScalingTier): Promise<Instance> {
+    const instance = await this.getFor(user, id);
+    const spec = SCALING_TIER_SPECS[tier];
+    const updated = await this.uow.instances.update(instance.id, {
+      resources: {
+        tier: spec.tier,
+        workers: spec.workers,
+        maxConnections: spec.maxConnections,
+        storageQuotaGb: spec.storageQuotaGb,
+        storageUsedGb: instance.resources.storageUsedGb,
+      },
+    });
+    await this.eventBus.emit({
+      type: 'instance.scaled',
+      module: 'instances',
+      actorUserId: user.id,
+      targetType: 'instance',
+      targetId: updated.id,
+      summary: `Scaled ${updated.companyName} to ${spec.label} (${spec.workers} workers, ${spec.storageQuotaGb} GB)`,
+      metadata: { tier, workers: spec.workers, storageQuotaGb: spec.storageQuotaGb },
     });
     return updated;
   }

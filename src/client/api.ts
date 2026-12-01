@@ -2,13 +2,16 @@ import type {
   ArchitectureOverview,
   AuditLogEntry,
   BackupSnapshotMeta,
+  ErpAppId,
   ImportSummary,
   Instance,
   ProvisioningJob,
+  ScalingTier,
   SiteBackup,
   SiteBackupSettings,
   User,
   UserRole,
+  WebhookSubscription,
   Website,
   WebsitePage,
   WebsiteTemplateId,
@@ -81,9 +84,22 @@ export const api = {
     request<{
       instance: Instance;
       latestJob: ProvisioningJob | null;
+      jobs: ProvisioningJob[];
       website: Website | null;
       backups: SiteBackup[];
     }>(`/api/instances/${encodeURIComponent(id)}`),
+
+  installApp: (id: string, appId: ErpAppId) =>
+    request<{ instance: Instance }>(`/api/instances/${encodeURIComponent(id)}/apps`, {
+      method: 'POST',
+      body: JSON.stringify({ appId }),
+    }),
+
+  updateScaling: (id: string, tier: ScalingTier) =>
+    request<{ instance: Instance }>(`/api/instances/${encodeURIComponent(id)}/scaling`, {
+      method: 'PATCH',
+      body: JSON.stringify({ tier }),
+    }),
 
   createInstance: (
     body: { companyName: string; adminPassword: string; confirmAdminPassword: string },
@@ -295,4 +311,27 @@ export const api = {
 
   listAuditLog: (limit = 100) =>
     request<{ entries: AuditLogEntry[] }>(`/api/admin/audit?limit=${limit}`),
+
+  listWebhooks: () => request<{ webhooks: WebhookSubscription[] }>('/api/webhooks'),
+
+  createWebhook: (body: { name: string; url: string; events: string[] }) =>
+    request<{ webhook: WebhookSubscription; signingSecret: string }>('/api/webhooks', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  testWebhook: (id: string) =>
+    request<{ signature: string; statusCode: number }>(
+      `/api/webhooks/${encodeURIComponent(id)}/test`,
+      { method: 'POST' },
+    ),
+
+  toggleWebhook: (id: string, active: boolean) =>
+    request<{ webhook: WebhookSubscription }>(`/api/webhooks/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ active }),
+    }),
+
+  deleteWebhook: (id: string) =>
+    request<void>(`/api/webhooks/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 };

@@ -35,12 +35,33 @@ export type JobType =
   | 'restore'
   | 'credentials'
   | 'domain'
+  | 'install-app'
   | 'website-provision'
   | 'website-publish'
   | 'website-domain'
   | 'website-domain-alias';
 
 export type JobStatus = 'queued' | 'running' | 'completed' | 'failed';
+
+export type ErpAppId =
+  | 'erpnext'
+  | 'hrms'
+  | 'payments'
+  | 'webshop'
+  | 'helpdesk'
+  | 'lms'
+  | 'insights'
+  | 'posawesome';
+
+export type ScalingTier = 'starter' | 'growth' | 'enterprise';
+
+export interface InstanceResources {
+  tier: ScalingTier;
+  workers: number;
+  maxConnections: number;
+  storageQuotaGb: number;
+  storageUsedGb: number;
+}
 
 export interface Instance {
   id: string;
@@ -60,6 +81,8 @@ export interface Instance {
   idempotencyKey: string | null;
   hasCredentials: boolean;
   hasPendingCredentials: boolean;
+  installedApps: ErpAppId[];
+  resources: InstanceResources;
   createdAt: string;
   updatedAt: string;
 }
@@ -71,6 +94,7 @@ export interface ProvisioningJob {
   siteBackupId: string | null;
   rollbackSiteBackupId: string | null;
   aliasId: string | null;
+  appId?: ErpAppId | null;
   status: JobStatus;
   attempts: number;
   maxAttempts: number;
@@ -295,6 +319,9 @@ export type DomainEventType =
   | 'instance.created'
   | 'instance.status_changed'
   | 'instance.updated'
+  | 'instance.app_install_queued'
+  | 'instance.app_installed'
+  | 'instance.scaled'
   | 'instance.credentials_revealed'
   | 'instance.credentials_queued'
   | 'instance.credentials_rotated'
@@ -321,12 +348,27 @@ export type DomainEventType =
   | 'backup.settings_updated'
   | 'snapshot.created'
   | 'snapshot.imported'
+  | 'webhook.created'
+  | 'webhook.dispatched'
   | 'user.role_changed'
   | 'user.disabled_changed'
   | 'job.claimed'
   | 'job.completed'
   | 'job.retried'
   | 'job.failed';
+
+export interface WebhookSubscription {
+  id: string;
+  name: string;
+  url: string;
+  events: string[];
+  active: boolean;
+  signingSecretPreview: string;
+  deliveryCount: number;
+  lastDeliveredAt: string | null;
+  lastStatusCode: number | null;
+  createdAt: string;
+}
 
 export interface DomainEvent {
   id: string;

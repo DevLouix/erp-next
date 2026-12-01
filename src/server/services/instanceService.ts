@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { resolveTxt } from 'node:dns/promises';
 import type { ErpAppId, Instance, ScalingTier, User } from '../../shared/types.js';
 import {
   deriveSiteNaming,
@@ -14,6 +15,7 @@ export interface InstanceServiceConfig {
   baseDomain: string;
   encryptionKey: string;
   maxAttempts: number;
+  verifyDns?: boolean;
 }
 
 export class InstanceService {
@@ -211,6 +213,28 @@ export class InstanceService {
     const instance = await this.getFor(user, id);
     if (!instance.customDomain) {
       throw new ValidationError('No custom domain is configured on this workspace');
+    }
+    if (this.config.verifyDns && instance.customDomainVerificationToken) {
+      const txtName = `_erpnext-verification.${instance.customDomain}`;
+      let records: string[][];
+      try {
+        records = await resolveTxt(txtName);
+      } catch (err) {
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code: unknown }).code)
+            : '';
+        if (['ENODATA', 'ENOTFOUND', 'ENONAME', 'ESERVFAIL'].includes(code)) {
+          throw new ValidationError(
+            `DNS TXT record at ${txtName} is not visible yet. Check propagation and retry.`,
+          );
+        }
+        throw err;
+      }
+      const expected = instance.customDomainVerificationToken;
+      if (!records.some((r) => r.join('').includes(expected))) {
+        throw new ValidationError(`TXT record at ${txtName} does not match verification token`);
+      }
     }
     const updated = await this.uow.instances.update(instance.id, {
       customDomainStatus: 'configuring',

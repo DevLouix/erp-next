@@ -1,6 +1,9 @@
 import type { Instance, JobType, ProvisioningJob } from '../../shared/types.js';
 import type { DomainEventBus } from '../core/eventBus.js';
 import type { UnitOfWork } from '../repositories/interfaces.js';
+import type { BenchClient } from './bench.js';
+import type { DomainIngress } from './domainIngress.js';
+import type { HealthWaiter } from './health.js';
 
 export const BACKOFF_BASE_MS = 10_000;
 export const BACKOFF_MAX_MS = 5 * 60_000;
@@ -14,6 +17,11 @@ export interface JobExecutionContext {
   uow: UnitOfWork;
   eventBus: DomainEventBus;
   encryptionKey: string;
+  bench?: BenchClient;
+  domainIngress?: DomainIngress;
+  health?: HealthWaiter;
+  routingMode?: 'strict' | 'best-effort' | 'skip';
+  defaultErpnextAdminPassword?: string;
   sleep: (ms: number) => Promise<void>;
   isCancelled: (jobId: string) => Promise<boolean>;
 }

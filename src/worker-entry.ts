@@ -1,24 +1,40 @@
 import 'dotenv/config';
+import { loadRuntimeConfig } from './server/config/runtimeConfig.js';
 import { DomainEventBus } from './server/core/eventBus.js';
+import { BenchClient } from './server/provisioning/bench.js';
+import { ExecFileRunner } from './server/provisioning/commands.js';
+import { TraefikFileIngress } from './server/provisioning/domainIngress.js';
+import { waitForHealthy, waitForWebsitePage } from './server/provisioning/health.js';
 import { ProvisioningWorker } from './server/provisioning/worker.js';
+import type { UnitOfWork } from './server/repositories/interfaces.js';
 import { MemoryUnitOfWork } from './server/repositories/memoryUnitOfWork.js';
+import { PrismaUnitOfWork } from './server/repositories/prismaUnitOfWork.js';
 import { AdminService } from './server/services/adminService.js';
 import { InstanceService } from './server/services/instanceService.js';
 import { WebhookService } from './server/services/webhookService.js';
 
-const BASE_DOMAIN = process.env.PROVISIONING_BASE_DOMAIN ?? 'apps.erp-control.io';
-const ENCRYPTION_KEY =
-  process.env.BACKUP_CREDENTIALS_ENCRYPTION_KEY ??
-  'erp-next-unified-control-plane-vault-key-2026';
-
 async function main(): Promise<void> {
+  const config = loadRuntimeConfig();
   const eventBus = new DomainEventBus();
-  const uow = new MemoryUnitOfWork(BASE_DOMAIN, ENCRYPTION_KEY);
+
+  let uow: UnitOfWork;
+  let disconnect: (() => Promise<void>) | undefined;
+  if (config.persistenceMode === 'prisma') {
+    const prismaUow = await PrismaUnitOfWork.create(config.DATABASE_URL);
+    uow = prismaUow;
+    disconnect = () => prismaUow.disconnect();
+  } else {
+    uow = new MemoryUnitOfWork(
+      config.PROVISIONING_BASE_DOMAIN,
+      config.BACKUP_CREDENTIALS_ENCRYPTION_KEY,
+    );
+  }
 
   const instanceService = new InstanceService(uow, eventBus, {
-    baseDomain: BASE_DOMAIN,
-    encryptionKey: ENCRYPTION_KEY,
-    maxAttempts: 5,
+    baseDomain: config.PROVISIONING_BASE_DOMAIN,
+    encryptionKey: config.BACKUP_CREDENTIALS_ENCRYPTION_KEY,
+    maxAttempts: config.PROVISION_MAX_ATTEMPTS,
+    verifyDns: config.provisioningMode === 'frappe-bench',
   });
   const adminService = new AdminService(uow, instanceService, eventBus);
   adminService.registerAuditSubscriber();
@@ -26,15 +42,65 @@ async function main(): Promise<void> {
   const webhookService = new WebhookService(uow, eventBus);
   webhookService.registerSubscriber();
 
+  const bench =
+    config.provisioningMode === 'frappe-bench' && config.MARIADB_ROOT_PASSWORD && config.ERPNEXT_ADMIN_PASSWORD
+      ? new BenchClient(new ExecFileRunner(), {
+          benchBin: config.BENCH_BIN,
+          benchPath: config.BENCH_PATH,
+          mariadbRootPassword: config.MARIADB_ROOT_PASSWORD,
+          erpnextAdminPassword: config.ERPNEXT_ADMIN_PASSWORD,
+          mariadbHost: config.MARIADB_HOST,
+          erpnextApp: 'erpnext',
+        })
+      : undefined;
+
+  const domainIngress =
+    config.CUSTOM_DOMAIN_INGRESS_MODE === 'traefik-file'
+      ? new TraefikFileIngress({
+          routesDir: config.CUSTOM_DOMAIN_ROUTES_DIR,
+          upstreamUrl: config.CUSTOM_DOMAIN_UPSTREAM_URL,
+          websiteUpstreamUrl: config.WEBSITE_DOMAIN_UPSTREAM_URL,
+          certResolver: config.CUSTOM_DOMAIN_CERT_RESOLVER,
+          httpEntryPoint: config.CUSTOM_DOMAIN_HTTP_ENTRYPOINT,
+          httpsEntryPoint: config.CUSTOM_DOMAIN_HTTPS_ENTRYPOINT,
+        })
+      : undefined;
+
+  const health =
+    config.provisioningMode === 'frappe-bench'
+      ? {
+          waitForHealthy: (hostname: string) =>
+            waitForHealthy(hostname, {
+              timeoutMs: config.HEALTHCHECK_TIMEOUT_MS,
+              intervalMs: config.HEALTHCHECK_INTERVAL_MS,
+              baseUrl: config.HEALTHCHECK_BASE_URL,
+            }),
+          waitForWebsitePage: (hostname: string, slug: string) =>
+            waitForWebsitePage(hostname, slug, {
+              timeoutMs: config.HEALTHCHECK_TIMEOUT_MS,
+              intervalMs: config.HEALTHCHECK_INTERVAL_MS,
+              baseUrl: config.HEALTHCHECK_BASE_URL,
+            }),
+        }
+      : undefined;
+
   const worker = new ProvisioningWorker({
     uow,
     eventBus,
-    encryptionKey: ENCRYPTION_KEY,
-    pollIntervalMs: 500,
+    encryptionKey: config.BACKUP_CREDENTIALS_ENCRYPTION_KEY,
+    lockTimeoutMs: config.PROVISION_LOCK_TIMEOUT_MS,
+    pollIntervalMs: config.WORKER_POLL_INTERVAL_MS,
+    bench,
+    domainIngress,
+    health,
+    routingMode: config.PROVISION_ROUTING_MODE,
+    defaultErpnextAdminPassword: config.ERPNEXT_ADMIN_PASSWORD,
   });
 
   worker.start();
-  console.log('ERPNext Provisioning Worker started');
+  console.log(
+    `ERPNext Provisioning Worker started [db=${config.persistenceMode}, provisioning=${config.provisioningMode}, ingress=${config.ingressMode}]`,
+  );
 
   await new Promise<void>((resolve) => {
     const shutdown = (signal: string) => {
@@ -45,6 +111,10 @@ async function main(): Promise<void> {
     process.once('SIGTERM', () => shutdown('SIGTERM'));
     process.once('SIGINT', () => shutdown('SIGINT'));
   });
+
+  if (disconnect) {
+    await disconnect();
+  }
 }
 
 void main().catch((err) => {

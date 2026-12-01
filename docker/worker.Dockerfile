@@ -21,8 +21,9 @@ COPY tsconfig.json ./
 COPY src ./src
 
 ENV NODE_ENV=production
-# Drop back to the unprivileged Frappe user, which owns the sites volume.
+# The base image's frappe account runs as UID 1000/GID 0; use numeric IDs
+# because the image does not define a matching `frappe` group.
 RUN mkdir -p /var/lib/erpnext/custom-domain-routes \
-  && chown -R frappe:frappe /var/lib/erpnext
+  && chown -R 1000:0 /var/lib/erpnext
 USER frappe
 CMD ["./node_modules/.bin/tsx", "src/worker-entry.ts"]

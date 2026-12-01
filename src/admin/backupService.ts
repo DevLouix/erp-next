@@ -398,7 +398,17 @@ export class BackupService {
       const existing = instance
         ? await this.store.findWebsiteByInstanceId(instance.id)
         : null;
-      if (existing && ['provisioning', 'publishing'].includes(existing.siteStatus)) {
+      const existingAliases = existing
+        ? await this.store.listWebsiteDomainAliases(existing.id)
+        : [];
+      if (
+        existing &&
+        (
+          ['queued', 'provisioning', 'publishing'].includes(existing.siteStatus) ||
+          ['configuring', 'removing'].includes(existing.customDomainStatus ?? '') ||
+          existingAliases.some((alias) => ['configuring', 'removing'].includes(alias.status))
+        )
+      ) {
         summary.skipped.push({
           siteName: snapshotWebsite.instanceSiteName,
           reason: 'The linked website already has an operation in progress; retry the import after it finishes',
@@ -406,8 +416,31 @@ export class BackupService {
         continue;
       }
 
+      const hasPublishedHomepage = snapshotWebsite.status === 'published' &&
+        snapshotWebsite.pages.some((page) => page.slug === 'home' && page.status === 'published');
+      if (
+        existing &&
+        !hasPublishedHomepage &&
+        (existing.customDomain || existingAliases.length > 0)
+      ) {
+        summary.skipped.push({
+          siteName: snapshotWebsite.instanceSiteName,
+          reason: 'Website content was not restored because it would leave connected domains without a published homepage',
+        });
+        continue;
+      }
+      if (
+        !hasPublishedHomepage &&
+        (snapshotWebsite.customDomain || snapshotWebsite.domainAliases.length > 0)
+      ) {
+        summary.skipped.push({
+          siteName: snapshotWebsite.instanceSiteName,
+          reason: 'Website domains were not restored because the snapshot does not contain a published homepage',
+        });
+      }
+
       let restoredDomain: string | null = null;
-      if (snapshotWebsite.customDomain && !existing) {
+      if (snapshotWebsite.customDomain && !existing && hasPublishedHomepage) {
         const domainResult = await this.resolveWebsiteCustomDomain(
           snapshotWebsite.customDomain,
           instance?.hostname ?? naming.hostname,
@@ -492,7 +525,7 @@ export class BackupService {
       });
       const aliasPrimary = restoredDomain ??
         (existing.customDomain === snapshotWebsite.customDomain ? existing.customDomain : null);
-      if (aliasPrimary && snapshotWebsite.domainAliases.length > 0) {
+      if (hasPublishedHomepage && aliasPrimary && snapshotWebsite.domainAliases.length > 0) {
         await this.restoreWebsiteDomainAliases(
           updated.id,
           snapshotWebsite.domainAliases,

@@ -6,6 +6,7 @@ import { testConfig } from '../src/config.js';
 import { InstanceService } from '../src/instances/instanceService.js';
 import { silentLogger } from '../src/lib/logger.js';
 import { ProvisioningWorker } from '../src/provisioning/worker.js';
+import { renderWebsitePage } from '../src/websites/renderer.js';
 import { createTemplatePages } from '../src/websites/templates.js';
 import { websitePageSchema } from '../src/websites/types.js';
 import { WebsiteService, type WebsiteDns } from '../src/websites/websiteService.js';
@@ -232,6 +233,12 @@ describe('dedicated Frappe website lifecycle', () => {
     expect(ingress.surfaces).toContain('website');
     expect(health.websitePages).toContainEqual({ hostname: 'www.acme.com', slug: 'home' });
     expect((await store.findWebsiteByInstanceId(instance.id))?.customDomainStatus).toBe('active');
+    expect(bench.publishedWebsites.at(-1)?.pages[0]?.html)
+      .toContain('<link rel="canonical" href="https://www.acme.com/">');
+    const activeWebsite = (await store.findWebsiteByInstanceId(instance.id))!;
+    const home = activeWebsite.pages.find((page) => page.slug === 'home')!;
+    await expect(websites.unpublishPage(owner, activeWebsite.id, home.id, activeWebsite.version))
+      .rejects.toThrow('Remove the primary domain and all aliases');
 
     await websites.removeCustomDomain(owner, published.id);
     const removeJob = await store.claimNextJob(new Date());
@@ -241,6 +248,8 @@ describe('dedicated Frappe website lifecycle', () => {
       op: 'remove-domain',
       args: [published.siteName, 'www.acme.com'],
     });
+    expect(bench.publishedWebsites.at(-1)?.pages[0]?.html)
+      .toContain(`<link rel="canonical" href="https://${published.hostname}/">`);
     expect((await store.findWebsiteByInstanceId(instance.id))?.customDomain).toBeNull();
   });
 
@@ -343,6 +352,51 @@ describe('dedicated Frappe website lifecycle', () => {
         logoUrl: '',
       }, website.version + 1),
     ).rejects.toThrow('changed in another session');
+  });
+
+  it('rejects direct editor writes while website provisioning or publishing is active', async () => {
+    const instance = await seedReadyInstance();
+    const website = await websites.create(owner, instance.id, 'professional-services');
+    await expect(websites.addPage(owner, website.id, 'About', website.version))
+      .rejects.toThrow('Wait for the current website operation');
+
+    const { worker } = makeWorker();
+    await worker.processJob((await store.claimNextJob(new Date()))!);
+    const ready = (await store.findWebsiteByInstanceId(instance.id))!;
+    const home = ready.pages.find((page) => page.slug === 'home')!;
+    await websites.publishPage(owner, ready.id, home.id, ready.version);
+    const publishing = (await store.findWebsiteByInstanceId(instance.id))!;
+
+    await expect(websites.addPage(owner, publishing.id, 'About', publishing.version))
+      .rejects.toThrow('Wait for the current website operation');
+    await expect(websites.addBlock(owner, publishing.id, home.id, 'faq', publishing.version))
+      .rejects.toThrow('Wait for the current website operation');
+  });
+
+  it('renders accessible section labels, readable brand colors, and non-fabricated starter proof', async () => {
+    const instance = await seedReadyInstance();
+    const website = await websites.create(owner, instance.id, 'professional-services');
+    const templateContent = JSON.stringify(websites.templates());
+    expect(templateContent).not.toContain('15+');
+    expect(templateContent).not.toContain('92%');
+    expect(templateContent).not.toContain('Atlas');
+    expect(templateContent).not.toContain('Est. 2012');
+
+    for (const template of websites.templates()) {
+      for (const page of createTemplatePages(template.id)) {
+        const html = renderWebsitePage(website, page, website.hostname, true);
+        const ids = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((match) => match[1]));
+        for (const [, target] of html.matchAll(/aria-labelledby="([^"]+)"/g)) {
+          expect(ids.has(target)).toBe(true);
+        }
+      }
+    }
+
+    const home = website.pages.find((page) => page.slug === 'home')!;
+    expect(renderWebsitePage({ ...website, accentColor: '#ffffff' }, home, website.hostname, true))
+      .toContain('--brand-contrast: #17231f');
+    expect(renderWebsitePage({ ...website, accentColor: '#000000' }, home, website.hostname, true))
+      .toContain('--brand-contrast: #ffffff');
   });
 
   it('accepts the local-business telephone CTA and rejects conflicting reserved page routes', () => {

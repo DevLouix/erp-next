@@ -93,9 +93,9 @@ const templates: WebsiteTemplate[] = [
           block('stats', {
             heading: 'Experience you can put to work',
             items: [
-              { title: '15+', body: 'Years of experience', meta: '' },
-              { title: '120+', body: 'Projects delivered', meta: '' },
-              { title: '92%', body: 'Client referrals', meta: '' },
+              { title: 'Add a verified result', body: 'Describe the measure and timeframe', meta: '' },
+              { title: 'Add a verified result', body: 'Describe the measure and timeframe', meta: '' },
+              { title: 'Add a verified result', body: 'Describe the measure and timeframe', meta: '' },
             ],
           }),
           block('split-content', { heading: 'People first. Outcomes always.', body: 'Our team brings different perspectives to every challenge. We make the complex easier to understand and stay accountable for the result.' }),
@@ -123,7 +123,7 @@ const templates: WebsiteTemplate[] = [
         metaDescription: 'Software that helps your team do its best work.',
         blocks: [
           block('hero', { eyebrow: 'Work smarter, together', heading: 'One platform. Less busywork.', body: 'Bring your team, workflows, and business data together so everyone can focus on meaningful work.', ctaLabel: 'See how it works', ctaHref: '/features' }),
-          block('logo-strip', { heading: 'Chosen by teams building what’s next', items: [{ title: 'Atlas', body: '', meta: '' }, { title: 'Cedar', body: '', meta: '' }, { title: 'Orbit', body: '', meta: '' }] }),
+          block('logo-strip', { heading: 'Chosen by teams building what’s next', items: [{ title: 'Add approved client name', body: '', meta: '' }, { title: 'Add approved client name', body: '', meta: '' }, { title: 'Add approved client name', body: '', meta: '' }] }),
           block('feature-grid', { heading: 'Everything your team needs to move faster', items: [{ title: 'One source of truth', body: 'Keep important work visible and information easy to find.', meta: '' }, { title: 'Automate the routine', body: 'Spend less time repeating tasks and more time improving outcomes.', meta: '' }, { title: 'Scale with confidence', body: 'Give every team the structure and visibility to grow well.', meta: '' }] }),
           block('stats', { heading: 'Progress you can measure', items: [{ title: 'Add a verified result', body: 'Describe the measurable outcome', meta: '' }, { title: 'Add a verified result', body: 'Describe the measurable outcome', meta: '' }, { title: 'Add a verified result', body: 'Describe the measurable outcome', meta: '' }] }),
           block('pricing', { heading: 'A plan for every stage', items: [{ title: 'Starter', body: 'Describe who this plan is for.', meta: 'Add your price' }, { title: 'Business', body: 'Describe who this plan is for.', meta: 'Add your price' }, { title: 'Enterprise', body: 'Describe who this plan is for.', meta: 'Contact us for pricing' }] }),
@@ -170,7 +170,7 @@ const templates: WebsiteTemplate[] = [
         title: 'Home',
         metaDescription: 'Independent thinking and thoughtful work for ambitious brands.',
         blocks: [
-          block('hero', { eyebrow: 'Independent studio · Est. 2012', heading: 'Make your next big idea matter', body: 'We help ambitious teams turn clear thinking into brands, products, and experiences people remember.', ctaLabel: 'View our work', ctaHref: '/work' }),
+          block('hero', { eyebrow: 'Independent studio', heading: 'Make your next big idea matter', body: 'We help ambitious teams turn clear thinking into brands, products, and experiences people remember.', ctaLabel: 'View our work', ctaHref: '/work' }),
           block('case-studies', { heading: 'Selected work', items: [{ title: 'Add a project title', body: 'Summarize the approved work and outcome.', meta: 'Add client name with permission' }, { title: 'Add a project title', body: 'Summarize the approved work and outcome.', meta: 'Add client name with permission' }, { title: 'Add a project title', body: 'Summarize the approved work and outcome.', meta: 'Add client name with permission' }] }),
           block('feature-grid', { heading: 'Small senior teams. Meaningful outcomes.', items: [{ title: 'Find the signal', body: 'Research and strategy that gives your team a clear direction.', meta: '' }, { title: 'Create with intent', body: 'Distinctive design built to work across every touchpoint.', meta: '' }, { title: 'Make it real', body: 'Thoughtful delivery that keeps quality high from concept to launch.', meta: '' }] }),
           block('cta', { heading: 'Have a good challenge for us?', body: 'We’d love to hear what you’re working on.', ctaLabel: 'Start a project', ctaHref: '/contact' }),

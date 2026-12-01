@@ -10,6 +10,23 @@ function escapeHtml(value: string): string {
     .replace(/'/g, '&#39;');
 }
 
+function relativeLuminance(color: string): number {
+  const channels = [1, 3, 5].map((offset) => {
+    const channel = Number.parseInt(color.slice(offset, offset + 2), 16) / 255;
+    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * channels[0]! + 0.7152 * channels[1]! + 0.0722 * channels[2]!;
+}
+
+function contrastingTextColor(color: string): string {
+  const luminance = relativeLuminance(color);
+  const darkLuminance = relativeLuminance('#17231f');
+  const whiteContrast = 1.05 / (luminance + 0.05);
+  const darkContrast = (Math.max(luminance, darkLuminance) + 0.05) /
+    (Math.min(luminance, darkLuminance) + 0.05);
+  return whiteContrast >= darkContrast ? '#ffffff' : '#17231f';
+}
+
 function link(label: string, href: string, className = 'button'): string {
   if (!label || !href) return '';
   return `<a class="${className}" href="${escapeHtml(href)}">${escapeHtml(label)}</a>`;
@@ -24,13 +41,13 @@ function renderItems(items: WebsiteBlock['items'], className: string): string {
 }
 
 function renderBlock(block: WebsiteBlock, index: number): string {
-  const heading = block.heading ? `<h2>${escapeHtml(block.heading)}</h2>` : '';
   const body = block.body ? `<p class="section-copy">${escapeHtml(block.body)}</p>` : '';
   const eyebrow = block.eyebrow ? `<p class="eyebrow">${escapeHtml(block.eyebrow)}</p>` : '';
   const cta = link(block.ctaLabel, block.ctaHref);
-  const labelledBy = block.heading ? `aria-labelledby="section-title-${index}"` : '';
+  const sectionTitleId = `section-title-${index}`;
+  const labelledBy = block.heading ? `aria-labelledby="${sectionTitleId}"` : '';
   const sectionHeading = block.heading
-    ? `<h2 id="section-title-${index}">${escapeHtml(block.heading)}</h2>`
+    ? `<h2 id="${sectionTitleId}">${escapeHtml(block.heading)}</h2>`
     : '';
 
   switch (block.type) {
@@ -38,7 +55,7 @@ function renderBlock(block: WebsiteBlock, index: number): string {
       return `<section class="section hero" ${labelledBy}>
         <div class="section-inner hero-inner">
           ${eyebrow}
-          <h1>${escapeHtml(block.heading)}</h1>
+          <h1 id="${sectionTitleId}">${escapeHtml(block.heading)}</h1>
           ${body}
           ${cta ? `<div class="hero-actions">${cta}</div>` : ''}
         </div>
@@ -139,14 +156,14 @@ export function renderWebsitePage(
   ${canonicalTag}
   ${preview ? '<meta name="robots" content="noindex,nofollow">' : ''}
   <style>
-    :root { color-scheme: light; --brand: ${escapeHtml(website.accentColor)}; --ink: #17231f; --muted: #64716c; --paper: #fff; --soft: #f3f6f4; --line: #e2e9e5; }
+    :root { color-scheme: light; --brand: ${escapeHtml(website.accentColor)}; --brand-contrast: ${contrastingTextColor(website.accentColor)}; --ink: #17231f; --muted: #64716c; --paper: #fff; --soft: #f3f6f4; --line: #e2e9e5; }
     * { box-sizing: border-box; }
     body { margin: 0; color: var(--ink); background: var(--paper); font: 16px/1.65 Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; }
     a { color: var(--brand); text-underline-offset: .2em; }
     a:focus-visible, summary:focus-visible { outline: 3px solid color-mix(in srgb, var(--brand), white 35%); outline-offset: 3px; }
     .site-header { position: sticky; z-index: 3; top: 0; display: flex; min-height: 76px; align-items: center; justify-content: space-between; gap: 2rem; border-bottom: 1px solid var(--line); padding: .8rem max(1.5rem, calc((100% - 1120px) / 2)); background: color-mix(in srgb, white, transparent 4%); backdrop-filter: blur(14px); }
     .brand { display: inline-flex; align-items: center; gap: .75rem; color: var(--ink); font-size: 1rem; font-weight: 720; text-decoration: none; }
-    .brand-mark { display: grid; width: 2.4rem; height: 2.4rem; place-items: center; border-radius: 10px; background: var(--brand); color: white; font-weight: 700; }
+    .brand-mark { display: grid; width: 2.4rem; height: 2.4rem; place-items: center; border-radius: 10px; background: var(--brand); color: var(--brand-contrast); font-weight: 700; }
     .brand-logo { max-width: 10rem; max-height: 2.7rem; object-fit: contain; }
     .site-nav { display: flex; align-items: center; justify-content: end; flex-wrap: wrap; gap: .35rem 1.2rem; }
     .site-nav a { color: var(--muted); font-size: .9rem; font-weight: 550; text-decoration: none; }
@@ -163,8 +180,8 @@ export function renderWebsitePage(
     .eyebrow { margin: 0 0 .9rem; color: var(--brand); font-size: .76rem; font-weight: 750; letter-spacing: .13em; text-transform: uppercase; }
     .section-copy, .hero .section-copy { max-width: 680px; color: var(--muted); font-size: clamp(1.05rem, 2vw, 1.25rem); white-space: pre-line; }
     .hero-actions { display: flex; flex-wrap: wrap; gap: .8rem; margin-top: 1.8rem; }
-    .button { display: inline-flex; min-height: 2.9rem; align-items: center; justify-content: center; border: 1px solid var(--brand); border-radius: 8px; padding: .65rem 1.05rem; background: var(--brand); color: white; font-weight: 650; text-decoration: none; }
-    .button:hover { filter: brightness(.92); color: white; }
+    .button { display: inline-flex; min-height: 2.9rem; align-items: center; justify-content: center; border: 1px solid var(--brand); border-radius: 8px; padding: .65rem 1.05rem; background: var(--brand); color: var(--brand-contrast); font-weight: 650; text-decoration: none; }
+    .button:hover { filter: brightness(.92); color: var(--brand-contrast); }
     .section-muted { background: var(--soft); }
     .content-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 1rem; margin-top: 2rem; }
     .content-item, .quote-card, .case-card, .price-card, .contact-card { border: 1px solid var(--line); border-radius: 14px; padding: 1.45rem; background: white; }

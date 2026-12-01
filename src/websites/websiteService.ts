@@ -108,6 +108,7 @@ export class WebsiteService {
     expectedVersion: number,
   ): Promise<Website> {
     const { website } = await this.getFor(user, websiteId);
+    await this.assertWebsiteEditable(website);
     const settings = websiteSettingsBody.parse(input);
     const updated = website.status === 'published'
       ? await this.store.queueWebsitePublishJob(
@@ -136,6 +137,7 @@ export class WebsiteService {
     expectedVersion: number,
   ): Promise<Website> {
     const { website } = await this.getFor(user, websiteId);
+    await this.assertWebsiteEditable(website);
     const settings = pageSettingsBody.parse(input);
     const pageIndex = website.pages.findIndex((page) => page.id === pageId);
     if (pageIndex < 0) throw new NotFoundError('Website page not found');
@@ -178,6 +180,7 @@ export class WebsiteService {
 
   async addPage(user: User, websiteId: string, title: string, expectedVersion: number): Promise<Website> {
     const { website } = await this.getFor(user, websiteId);
+    await this.assertWebsiteEditable(website);
     if (website.pages.length >= 40) throw new ValidationError('A website can contain up to 40 pages');
     const slug = this.slugify(title);
     if (!slug || website.pages.some((page) => page.slug === slug)) {
@@ -216,12 +219,10 @@ export class WebsiteService {
     expectedVersion: number,
   ): Promise<Website> {
     const { website } = await this.getFor(user, websiteId);
+    await this.assertWebsiteEditable(website);
     const page = website.pages.find((item) => item.id === pageId);
     if (!page) throw new NotFoundError('Website page not found');
     if (page.slug === 'home') throw new ValidationError('The homepage cannot be deleted');
-    if (['queued', 'provisioning', 'publishing'].includes(website.siteStatus)) {
-      throw new ValidationError('Wait for the current website operation to finish before deleting a page');
-    }
 
     const pages = website.pages.filter((item) => item.id !== pageId);
     const status = pages.some((item) => item.status === 'published') ? 'published' : 'draft';
@@ -252,6 +253,7 @@ export class WebsiteService {
     expectedVersion: number,
   ): Promise<Website> {
     const { website } = await this.getFor(user, websiteId);
+    await this.assertWebsiteEditable(website);
     const page = website.pages.find((item) => item.id === pageId);
     if (!page) throw new NotFoundError('Website page not found');
     if (page.draftBlocks.length >= 32) throw new ValidationError('A page can contain up to 32 blocks');
@@ -267,6 +269,7 @@ export class WebsiteService {
     expectedVersion: number,
   ): Promise<Website> {
     const { website } = await this.getFor(user, websiteId);
+    await this.assertWebsiteEditable(website);
     const page = website.pages.find((item) => item.id === pageId);
     if (!page) throw new NotFoundError('Website page not found');
     const index = page.draftBlocks.findIndex((block) => block.id === blockId);
@@ -287,6 +290,7 @@ export class WebsiteService {
     expectedVersion: number,
   ): Promise<Website> {
     const { website } = await this.getFor(user, websiteId);
+    await this.assertWebsiteEditable(website);
     const page = website.pages.find((item) => item.id === pageId);
     if (!page) throw new NotFoundError('Website page not found');
     if (page.draftBlocks.length <= 1) {
@@ -319,6 +323,7 @@ export class WebsiteService {
 
   async publishPage(user: User, websiteId: string, pageId: string, expectedVersion: number): Promise<Website> {
     const { website } = await this.getFor(user, websiteId);
+    await this.assertWebsiteEditable(website);
     if (website.siteStatus !== 'ready') {
       throw new ValidationError('The linked website site must be ready before publishing');
     }
@@ -345,11 +350,15 @@ export class WebsiteService {
 
   async unpublishPage(user: User, websiteId: string, pageId: string, expectedVersion: number): Promise<Website> {
     const { website } = await this.getFor(user, websiteId);
+    await this.assertWebsiteEditable(website);
     if (website.siteStatus !== 'ready') {
       throw new ValidationError('Wait for the current website operation to finish before unpublishing');
     }
     const page = website.pages.find((item) => item.id === pageId);
     if (!page) throw new NotFoundError('Website page not found');
+    if (page.slug === 'home' && website.customDomain) {
+      throw new ValidationError('Remove the primary domain and all aliases before unpublishing the homepage');
+    }
     const updatedPages = website.pages.map((item) => item.id === pageId
       ? { ...item, publishedBlocks: null, status: 'draft' as const, publishedAt: null }
       : item);
@@ -511,6 +520,13 @@ export class WebsiteService {
     if (!website.customDomain || website.customDomainStatus !== 'active') {
       throw new ValidationError('The primary domain must be active before verifying an alias');
     }
+    if (
+      website.siteStatus !== 'ready' ||
+      website.status !== 'published' ||
+      !website.pages.some((page) => page.slug === 'home' && page.status === 'published')
+    ) {
+      throw new ValidationError('Publish the homepage before verifying a domain alias');
+    }
     if (!['pending', 'failed'].includes(alias.status)) {
       throw new ValidationError('This domain alias cannot be verified in its current state');
     }
@@ -595,6 +611,13 @@ export class WebsiteService {
     const { website } = await this.getFor(user, websiteId);
     if (!website.customDomain || !website.customDomainVerificationToken) {
       throw new ValidationError('Add a website domain before verifying it');
+    }
+    if (
+      website.siteStatus !== 'ready' ||
+      website.status !== 'published' ||
+      !website.pages.some((page) => page.slug === 'home' && page.status === 'published')
+    ) {
+      throw new ValidationError('Publish the homepage before verifying the website domain');
     }
     if (!['pending', 'failed'].includes(website.customDomainStatus ?? '')) {
       throw new ValidationError('This website domain cannot be verified in its current state');
@@ -714,6 +737,17 @@ export class WebsiteService {
       normalizedDomain.some((address, index) => address !== normalizedTarget[index])
     ) {
       throw new ValidationError(`DNS for ${domain} must resolve to the platform ingress used by ${target}`);
+    }
+  }
+
+  private async assertWebsiteEditable(website: Website): Promise<void> {
+    const aliases = await this.store.listWebsiteDomainAliases(website.id);
+    if (
+      ['queued', 'provisioning', 'publishing'].includes(website.siteStatus) ||
+      ['configuring', 'removing'].includes(website.customDomainStatus ?? '') ||
+      aliases.some((alias) => ['configuring', 'removing'].includes(alias.status))
+    ) {
+      throw new ValidationError('Wait for the current website operation to finish before editing');
     }
   }
 

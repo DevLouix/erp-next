@@ -181,7 +181,8 @@ function builderPage(
             ? `<div class="website-block-actions">${JSON.stringify(selectedPage.draftBlocks) !== JSON.stringify(selectedPage.publishedBlocks)
               ? `<button class="action" type="button" data-website-action="publish" data-url="/api/websites/${encodeURIComponent(website.id)}/pages/${encodeURIComponent(selectedPage.id)}/publish" data-version="${website.version}" ${busy ? 'disabled' : ''}>Publish section changes</button>`
               : '<span class="badge ready">Published</span>'}
-              <button class="action danger" type="button" data-website-action="unpublish" data-url="/api/websites/${encodeURIComponent(website.id)}/pages/${encodeURIComponent(selectedPage.id)}/unpublish" data-version="${website.version}" ${busy ? 'disabled' : ''}>Unpublish page</button></div>`
+              <button class="action danger" type="button" data-website-action="unpublish" data-url="/api/websites/${encodeURIComponent(website.id)}/pages/${encodeURIComponent(selectedPage.id)}/unpublish" data-version="${website.version}" ${busy || (selectedPage.slug === 'home' && Boolean(website.customDomain)) ? 'disabled' : ''}>Unpublish page</button></div>
+              ${selectedPage.slug === 'home' && website.customDomain ? '<p class="muted">Remove the primary domain and all aliases before unpublishing the homepage.</p>' : ''}`
             : `<button class="action" type="button" data-website-action="publish" data-url="/api/websites/${encodeURIComponent(website.id)}/pages/${encodeURIComponent(selectedPage.id)}/publish" data-version="${website.version}" ${busy || website.siteStatus !== 'ready' ? 'disabled' : ''}>Publish page</button>`}
         </div>
       </section>`

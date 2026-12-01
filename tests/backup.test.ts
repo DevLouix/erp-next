@@ -358,6 +358,80 @@ describe('restore onto another instance', () => {
       .toBe('website-provision');
   });
 
+  it('does not restore website domains when the snapshot has no published homepage', async () => {
+    const source = await app();
+    const sourceAdmin = await loginAs(source, {
+      sub: 'root',
+      email: 'root@example.test',
+      role: 'platform-admin',
+    });
+    const alice = await loginAs(source, { sub: 'alice', email: 'alice@example.test' });
+    const createdInstance = await source.app.inject({
+      method: 'POST',
+      url: '/api/instances',
+      headers: { cookie: alice.cookie },
+      payload: createPayload('Acme Corp'),
+    });
+    const sourceInstance = createdInstance.json().instance;
+    await source.store.updateInstance(sourceInstance.id, { status: 'ready' });
+    await source.store.completeJob((await source.store.findLatestJobForInstance(sourceInstance.id))!.id);
+
+    const createdWebsite = await source.app.inject({
+      method: 'POST',
+      url: `/api/instances/${encodeURIComponent(sourceInstance.id)}/website`,
+      headers: { cookie: alice.cookie },
+      payload: { templateId: 'professional-services' },
+    });
+    const sourceWebsite = createdWebsite.json().website;
+    const publishedPages = sourceWebsite.pages.map((page: { slug: string; draftBlocks: unknown[] }) => (
+      page.slug === 'home'
+        ? { ...page, status: 'published', publishedBlocks: page.draftBlocks, publishedAt: new Date() }
+        : page
+    ));
+    const savedWebsite = await source.store.updateWebsite(sourceWebsite.id, {
+      status: 'published',
+      pages: publishedPages,
+      customDomain: 'www.acme.com',
+      customDomainVerificationToken: 'source-verification-token',
+      customDomainStatus: 'active',
+    });
+    await source.store.createWebsiteDomainAlias(
+      sourceWebsite.id,
+      'acme.com',
+      'source-alias-token',
+      savedWebsite.version,
+    );
+    const snapshot = await exportSnapshot(source, sourceAdmin.cookie);
+    const snapshotWebsite = (snapshot.websites as Array<Record<string, unknown>>)[0]!;
+    snapshotWebsite.status = 'draft';
+    snapshotWebsite.pages = (snapshotWebsite.pages as Array<Record<string, unknown>>).map((page) => (
+      page.slug === 'home' ? { ...page, status: 'draft' } : page
+    ));
+
+    const target = await app();
+    const targetAdmin = await loginAs(target, {
+      sub: 'root',
+      email: 'root@example.test',
+      role: 'platform-admin',
+    });
+    const imported = await target.app.inject({
+      method: 'POST',
+      url: '/api/admin/backup/import',
+      headers: { cookie: targetAdmin.cookie },
+      payload: { snapshot, dryRun: false },
+    });
+
+    expect(imported.statusCode).toBe(200);
+    expect(imported.json().summary.skipped).toContainEqual({
+      siteName: sourceInstance.siteName,
+      reason: 'Website domains were not restored because the snapshot does not contain a published homepage',
+    });
+    const targetInstance = await target.store.findInstanceBySiteName(sourceInstance.siteName);
+    const restoredWebsite = await target.store.findWebsiteByInstanceId(targetInstance!.id);
+    expect(restoredWebsite?.customDomain).toBeNull();
+    expect(await target.store.listWebsiteDomainAliases(restoredWebsite!.id)).toEqual([]);
+  });
+
   it('does not mutate on a dry run', async () => {
     const source = await app();
     const sourceAdmin = await loginAs(source, {

@@ -338,6 +338,7 @@ export class ProvisioningWorker {
 
   private renderPublishedWebsitePages(
     website: Website,
+    canonicalHostname?: string,
   ): Array<{ slug: string; html: string }> {
     return website.pages
       .filter((page) => page.status === 'published' && page.publishedBlocks)
@@ -346,9 +347,10 @@ export class ProvisioningWorker {
         html: renderWebsitePage(
           website,
           page,
-          website.customDomainStatus === 'active' && website.customDomain
-            ? website.customDomain
-            : website.hostname,
+          canonicalHostname ??
+            (website.customDomainStatus === 'active' && website.customDomain
+              ? website.customDomain
+              : website.hostname),
         ),
       }));
   }
@@ -384,6 +386,10 @@ export class ProvisioningWorker {
         !website ||
         !domain ||
         website.siteStatus !== 'ready' ||
+        (!isRemoval && (
+          website.status !== 'published' ||
+          !website.pages.some((page) => page.slug === 'home' && page.status === 'published')
+        )) ||
         (!isRemoval && website.customDomainStatus !== 'configuring')
       ) {
         throw new Error('Website domain operation is missing its pending domain');
@@ -408,6 +414,11 @@ export class ProvisioningWorker {
         if (!website) throw new Error('Website no longer exists');
         await this.deps.health.waitForHealthy(website.hostname);
       }
+      await this.deps.bench.publishWebsite(
+        website.siteName,
+        this.renderPublishedWebsitePages(website, isRemoval ? website.hostname : domain),
+      );
+      if (!(await this.isJobRunning(job))) return 'skipped';
       const completed = await this.deps.store.completeWebsiteDomainJob(
         job.id,
         instance.id,
@@ -465,9 +476,11 @@ export class ProvisioningWorker {
       if (
         website.siteStatus !== 'ready' ||
         !website.customDomain ||
-        website.customDomainStatus !== 'active'
+        website.customDomainStatus !== 'active' ||
+        website.status !== 'published' ||
+        !website.pages.some((page) => page.slug === 'home' && page.status === 'published')
       ) {
-        throw new Error('Website alias operation is missing an active primary domain');
+        throw new Error('Website alias operation requires an active primary domain and published homepage');
       }
       if (isRemoval) {
         await this.deps.domainIngress.remove(alias.domain);

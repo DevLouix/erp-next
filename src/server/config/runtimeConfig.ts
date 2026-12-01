@@ -98,9 +98,7 @@ export function loadRuntimeConfig(env: NodeJS.ProcessEnv = process.env): Runtime
   const hasOAuth = Boolean(
     parsed.TRUEMOI_CLIENT_ID &&
       parsed.TRUEMOI_CLIENT_ID !== 'your-truemoi-client-id' &&
-      parsed.TRUEMOI_AUTH_DOMAIN &&
-      parsed.SESSION_COOKIE_SECRET &&
-      parsed.SESSION_COOKIE_SECRET.length >= 32,
+      parsed.TRUEMOI_AUTH_DOMAIN,
   );
 
   return {

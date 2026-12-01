@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDown,
+  ArrowLeft,
   ArrowUp,
   Download,
+  ExternalLink,
   Globe,
   LayoutTemplate,
   Plus,
@@ -27,6 +29,7 @@ interface WebsiteBuilderPageProps {
   websites: Website[];
   selectedInstanceId: string | null;
   onSelectInstance: (id: string) => void;
+  onOpenWorkspace?: (instanceId: string) => void;
   onRefresh: () => void;
 }
 
@@ -38,6 +41,7 @@ export function WebsiteBuilderPage({
   websites,
   selectedInstanceId,
   onSelectInstance,
+  onOpenWorkspace,
   onRefresh,
 }: WebsiteBuilderPageProps) {
   const readyInstances = useMemo(
@@ -304,6 +308,36 @@ export function WebsiteBuilderPage({
 
         {website && (
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {currentInstance && onOpenWorkspace && (
+              <button
+                type="button"
+                onClick={() => onOpenWorkspace(currentInstance.id)}
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                Workspace
+              </button>
+            )}
+            <a
+              href={`/api/websites/${encodeURIComponent(website.id)}/preview/${encodeURIComponent(activePage?.slug || 'home')}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+            >
+              Rendered Preview
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+            {website.status === 'published' && (
+              <a
+                href={`https://${website.customDomain && website.customDomainStatus === 'active' ? website.customDomain : website.hostname}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 rounded-lg hover:bg-emerald-50 dark:hover:bg-emerald-950/30 whitespace-nowrap"
+              >
+                Live Site
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            )}
             <button
               type="button"
               onClick={exportStaticHtml}
@@ -826,15 +860,38 @@ export function WebsiteBuilderPage({
                       Primary Custom Domain
                     </h4>
                     {website.customDomain ? (
-                      <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2">
+                      <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2.5">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="text-xs font-mono text-slate-900 dark:text-slate-100 break-all">
                             {website.customDomain}
                           </span>
                           <StatusText status={website.customDomainStatus ?? 'pending'} />
                         </div>
+                        {website.customDomainVerificationToken &&
+                          ['pending', 'failed'].includes(website.customDomainStatus ?? '') && (
+                            <div className="text-xs text-slate-600 dark:text-slate-400 space-y-1.5 pt-2 border-t border-slate-200 dark:border-slate-800">
+                              <div className="break-all">
+                                TXT Host:{' '}
+                                <span className="font-mono text-slate-900 dark:text-slate-200">
+                                  _erpnext-website-verification.{website.customDomain}
+                                </span>
+                              </div>
+                              <div className="break-all">
+                                TXT Value:{' '}
+                                <span className="font-mono text-slate-900 dark:text-slate-200">
+                                  {website.customDomainVerificationToken}
+                                </span>
+                              </div>
+                              <div className="break-all">
+                                CNAME Target:{' '}
+                                <span className="font-mono text-slate-900 dark:text-slate-200">
+                                  {website.hostname}
+                                </span>
+                              </div>
+                            </div>
+                          )}
                         <div className="flex flex-wrap items-center gap-2">
-                          {website.customDomainStatus === 'pending' && (
+                          {['pending', 'failed'].includes(website.customDomainStatus ?? '') && (
                             <button
                               type="button"
                               onClick={() =>
@@ -923,40 +980,51 @@ export function WebsiteBuilderPage({
                       {website.domainAliases.map((alias) => (
                         <div
                           key={alias.id}
-                          className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs"
+                          className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs space-y-2"
                         >
-                          <div className="min-w-0">
-                            <div className="font-mono text-slate-800 dark:text-slate-200 truncate">
-                              {alias.domain}
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="font-mono text-slate-800 dark:text-slate-200 truncate">
+                                {alias.domain}
+                              </div>
+                              <StatusText status={alias.status} />
                             </div>
-                            <StatusText status={alias.status} />
-                          </div>
-                          <div className="flex items-center gap-3">
-                            {alias.status === 'pending' && (
+                            <div className="flex items-center gap-3">
+                              {['pending', 'failed'].includes(alias.status) && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void run(async () => {
+                                      await api.verifyWebsiteAlias(website.id, alias.id);
+                                    }, 'Alias verified and queued.')
+                                  }
+                                  className="text-emerald-700 dark:text-emerald-400 font-medium"
+                                >
+                                  Verify
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() =>
                                   void run(async () => {
-                                    await api.verifyWebsiteAlias(website.id, alias.id);
-                                  }, 'Alias verified and queued.')
+                                    await api.removeWebsiteAlias(website.id, alias.id);
+                                  }, 'Alias removed.')
                                 }
-                                className="text-emerald-700 dark:text-emerald-400 font-medium"
+                                className="text-red-600"
                               >
-                                Verify
+                                Remove
                               </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void run(async () => {
-                                  await api.removeWebsiteAlias(website.id, alias.id);
-                                }, 'Alias removed.')
-                              }
-                              className="text-red-600"
-                            >
-                              Remove
-                            </button>
+                            </div>
                           </div>
+                          {['pending', 'failed'].includes(alias.status) && (
+                            <div className="text-slate-500 dark:text-slate-400 space-y-1 pt-1.5 border-t border-slate-200 dark:border-slate-800 font-mono">
+                              <div className="break-all">
+                                TXT: _erpnext-website-verification.{alias.domain} ={' '}
+                                {alias.verificationToken}
+                              </div>
+                              <div className="break-all">CNAME: {website.hostname}</div>
+                            </div>
+                          )}
                         </div>
                       ))}
                     </div>

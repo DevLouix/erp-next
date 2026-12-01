@@ -6,6 +6,7 @@ import {
   Cpu,
   DatabaseBackup,
   Download,
+  ExternalLink,
   Eye,
   EyeOff,
   Globe,
@@ -167,14 +168,25 @@ export function WorkspaceDetailPage({
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           {instance.status === 'ready' && (
-            <button
-              type="button"
-              onClick={() => onOpenWebsiteBuilder(instance.id)}
-              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
-            >
-              <LayoutTemplate className="w-3.5 h-3.5" />
-              {website ? 'Open Website Builder' : 'Attach Website'}
-            </button>
+            <>
+              <a
+                href={instance.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                Open ERPNext
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+              <button
+                type="button"
+                onClick={() => onOpenWebsiteBuilder(instance.id)}
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+              >
+                <LayoutTemplate className="w-3.5 h-3.5" />
+                {website ? 'Open Website Builder' : 'Attach Website'}
+              </button>
+            </>
           )}
 
           {['queued', 'provisioning', 'installing', 'configuring'].includes(instance.status) && (
@@ -713,12 +725,24 @@ export function WorkspaceDetailPage({
                   <StatusText status={instance.customDomainStatus ?? 'pending'} />
                 </div>
                 {instance.customDomainVerificationToken && (
-                  <div className="text-xs text-slate-600 dark:text-slate-400 space-y-1 pt-2 border-t border-slate-200 dark:border-slate-800">
-                    <div className="break-all">
-                      DNS TXT Record: <span className="font-mono">_erpnext-verify.{instance.customDomain}</span>
+                  <div className="text-xs text-slate-600 dark:text-slate-400 space-y-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                    <div>
+                      <div className="text-slate-500">DNS TXT Record Host</div>
+                      <div className="font-mono text-slate-900 dark:text-slate-200 break-all">
+                        _erpnext-verification.{instance.customDomain}
+                      </div>
                     </div>
-                    <div className="font-mono text-slate-900 dark:text-slate-200 break-all">
-                      {instance.customDomainVerificationToken}
+                    <div>
+                      <div className="text-slate-500">DNS TXT Record Value</div>
+                      <div className="font-mono text-slate-900 dark:text-slate-200 break-all">
+                        {instance.customDomainVerificationToken}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-slate-500">CNAME Target</div>
+                      <div className="font-mono text-slate-900 dark:text-slate-200 break-all">
+                        {instance.hostname}
+                      </div>
                     </div>
                   </div>
                 )}
@@ -844,10 +868,20 @@ export function WorkspaceDetailPage({
                   {b.parts.length > 0 && (
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
                       {b.parts.map((part) => (
-                        <a
+                        <button
                           key={part.kind}
-                          href={`/api/site-backups/${encodeURIComponent(b.id)}/files/${part.kind}`}
-                          className="min-h-[44px] flex items-center justify-between px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 hover:border-emerald-600 transition-colors text-xs"
+                          type="button"
+                          onClick={() =>
+                            void runAction(
+                              () =>
+                                api.downloadFile(
+                                  `/api/site-backups/${encodeURIComponent(b.id)}/files/${part.kind}`,
+                                  `${b.siteName}-${part.kind}`,
+                                ),
+                              `Downloaded ${part.kind} backup artifact.`,
+                            )
+                          }
+                          className="min-h-[44px] flex items-center justify-between px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 hover:border-emerald-600 transition-colors text-xs text-left"
                         >
                           <div>
                             <div className="font-medium text-slate-800 dark:text-slate-200">
@@ -858,7 +892,7 @@ export function WorkspaceDetailPage({
                             </div>
                           </div>
                           <Download className="w-3.5 h-3.5 text-slate-400" />
-                        </a>
+                        </button>
                       ))}
                     </div>
                   )}

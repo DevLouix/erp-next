@@ -406,3 +406,14 @@ export interface ArchitectureOverview {
   modules: ModuleMetadata[];
   recentEvents: DomainEvent[];
 }
+
+export type AuthMode = 'truemoi-oauth' | 'operator-session';
+
+export interface AuthStatusResponse {
+  authMode: AuthMode;
+  authenticated: boolean;
+  user: User | null;
+  loginUrl: string | null;
+  baseDomain: string;
+}
+

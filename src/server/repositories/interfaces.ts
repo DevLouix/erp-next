@@ -205,6 +205,32 @@ export interface WebhookRepository {
   delete(id: string): Promise<void>;
 }
 
+export interface OAuthTransactionRecord {
+  state: string;
+  codeVerifier: string;
+  nonce: string;
+  redirectUri: string;
+  createdAt: Date;
+  expiresAt: Date;
+}
+
+export interface SessionCreateInput {
+  tokenHash: string;
+  userId: string;
+  accessToken?: string | null;
+  refreshToken?: string | null;
+  expiresAt: Date;
+}
+
+export interface SessionRepository {
+  createOAuthTransaction(input: OAuthTransactionRecord): Promise<void>;
+  consumeOAuthTransaction(state: string, now: Date): Promise<OAuthTransactionRecord | null>;
+  deleteExpiredOAuthTransactions(now: Date): Promise<void>;
+  createSession(input: SessionCreateInput): Promise<void>;
+  findSessionUserByTokenHash(tokenHash: string, now: Date): Promise<User | null>;
+  deleteSessionByTokenHash(tokenHash: string): Promise<void>;
+}
+
 /**
  * Unified Unit of Work exposing cleanly separated bounded repositories.
  * Replaces the monolithic 60-method `Store` interface from legacy `src/domain/store.ts`.
@@ -217,4 +243,5 @@ export interface UnitOfWork {
   backups: BackupRepository;
   audit: AuditRepository;
   webhooks: WebhookRepository;
+  sessions: SessionRepository;
 }

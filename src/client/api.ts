@@ -1,6 +1,7 @@
 import type {
   ArchitectureOverview,
   AuditLogEntry,
+  AuthStatusResponse,
   BackupSnapshotMeta,
   ErpAppId,
   ImportSummary,
@@ -18,6 +19,7 @@ import type {
 } from '../shared/types.js';
 
 let activeOperatorUserId = 'usr_admin_1';
+let unauthorizedHandler: (() => void) | null = null;
 
 export function setActiveOperatorUserId(userId: string): void {
   activeOperatorUserId = userId;
@@ -25,6 +27,10 @@ export function setActiveOperatorUserId(userId: string): void {
 
 export function getActiveOperatorUserId(): string {
   return activeOperatorUserId;
+}
+
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler;
 }
 
 export class ApiClientError extends Error {
@@ -52,7 +58,11 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     headers.set('Content-Type', 'application/json');
   }
 
-  const res = await fetch(path, { ...init, headers });
+  const res = await fetch(path, {
+    credentials: 'same-origin',
+    ...init,
+    headers,
+  });
   if (res.status === 204) {
     return undefined as T;
   }
@@ -62,6 +72,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   };
 
   if (!res.ok) {
+    if (res.status === 401 && unauthorizedHandler) {
+      unauthorizedHandler();
+    }
     throw new ApiClientError(
       data.error?.message ?? `Request failed (${res.status})`,
       res.status,
@@ -73,8 +86,57 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
+  getAuthStatus: () => request<AuthStatusResponse>('/api/auth/status'),
+
+  logout: () =>
+    request<{ logoutUrl: string }>('/auth/logout', {
+      method: 'POST',
+    }),
+
+  downloadFile: async (url: string, fallbackFilename = 'download'): Promise<void> => {
+    const res = await fetch(url, {
+      credentials: 'same-origin',
+      headers: { 'x-operator-user-id': activeOperatorUserId },
+    });
+    if (!res.ok) {
+      if (res.status === 401 && unauthorizedHandler) {
+        unauthorizedHandler();
+      }
+      const errJson = (await res.json().catch(() => ({}))) as {
+        error?: { message?: string; code?: string };
+      };
+      throw new ApiClientError(
+        errJson.error?.message ?? `Download failed (${res.status})`,
+        res.status,
+        errJson.error?.code,
+      );
+    }
+    const disposition = res.headers.get('Content-Disposition') ?? '';
+    const match = disposition.match(/filename="?([^"]+)"?/i);
+    const filename = match?.[1] || fallbackFilename;
+    const blob = await res.blob();
+    const objectUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = objectUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(objectUrl);
+  },
+
   getSession: () =>
-    request<{ user: User; availableOperators: User[]; baseDomain: string }>('/api/session'),
+    request<{
+      user: User;
+      availableOperators: User[];
+      baseDomain: string;
+      capabilities?: {
+        persistenceMode: 'prisma' | 'memory';
+        provisioningMode: 'frappe-bench' | 'simulated';
+        ingressMode: 'traefik-file' | 'disabled';
+        authMode: 'truemoi-oauth' | 'operator-session';
+      };
+    }>('/api/session'),
 
   getArchitecture: () => request<ArchitectureOverview>('/api/architecture'),
 

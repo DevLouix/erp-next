@@ -1,7 +1,11 @@
+import { createReadStream } from 'node:fs';
+import { lstat } from 'node:fs/promises';
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { Readable } from 'node:stream';
+import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import express, { type NextFunction, type Request, type Response, Router } from 'express';
-import { ZodError } from 'zod';
-import { z } from 'zod';
-import type { ArchitectureOverview, User } from '../../shared/types.js';
+import { ZodError, z } from 'zod';
+import type { ArchitectureOverview, AuthStatusResponse, User } from '../../shared/types.js';
 import {
   confirmSiteSchema,
   createInstanceSchema,
@@ -14,6 +18,8 @@ import {
   updateScalingSchema,
   WEBSITE_TEMPLATES,
 } from '../../shared/validation.js';
+import { isAllowedMutationOrigin } from '../auth/truemoiAuth.js';
+import { decryptCredential } from '../core/crypto.js';
 import { AppError, ForbiddenError, NotFoundError, UnauthorizedError } from '../core/errors.js';
 import type { DomainEventBus } from '../core/eventBus.js';
 import { collectModuleMetadata } from '../core/moduleRegistry.js';
@@ -24,6 +30,7 @@ import type { BackupService } from '../services/backupService.js';
 import type { InstanceService } from '../services/instanceService.js';
 import type { WebhookService } from '../services/webhookService.js';
 import type { WebsiteService } from '../services/websiteService.js';
+import { renderWebsitePage } from '../websites/renderer.js';
 
 export interface RuntimeCapabilities {
   persistenceMode: 'prisma' | 'memory';
@@ -42,6 +49,9 @@ export interface ApiRouterDeps {
   adminService: AdminService;
   webhookService: WebhookService;
   baseDomain: string;
+  publicBaseUrl?: string;
+  backupRoot?: string;
+  encryptionKey?: string;
   capabilities?: RuntimeCapabilities;
   resolveSessionUser?: (req: Request) => Promise<User | null>;
 }
@@ -71,6 +81,17 @@ function wrap(fn: AsyncHandler) {
 export function createApiRouter(deps: ApiRouterDeps): Router {
   const router = Router();
   router.use(express.json({ limit: '2mb' }));
+
+  // CSRF Origin validation for cookie/browser-initiated mutations
+  router.use((req: Request, _res: Response, next: NextFunction) => {
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+      if (!isAllowedMutationOrigin(req, deps.publicBaseUrl)) {
+        next(new ForbiddenError('Cross-origin mutation request rejected'));
+        return;
+      }
+    }
+    next();
+  });
 
   const resolveActor = async (req: Request): Promise<User> => {
     if (deps.resolveSessionUser) {
@@ -117,10 +138,53 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
   );
 
   router.get(
+    '/auth/status',
+    wrap(async (req, res) => {
+      const authMode = deps.capabilities?.authMode ?? 'operator-session';
+      if (authMode === 'truemoi-oauth' && deps.resolveSessionUser) {
+        const sessionUser = await deps.resolveSessionUser(req);
+        if (!sessionUser || sessionUser.disabled) {
+          const payload: AuthStatusResponse = {
+            authMode,
+            authenticated: false,
+            user: null,
+            loginUrl: '/auth/login',
+            baseDomain: deps.baseDomain,
+          };
+          res.json(payload);
+          return;
+        }
+        const payload: AuthStatusResponse = {
+          authMode,
+          authenticated: true,
+          user: sessionUser,
+          loginUrl: '/auth/login',
+          baseDomain: deps.baseDomain,
+        };
+        res.json(payload);
+        return;
+      }
+
+      const actor = await resolveActor(req).catch(() => null);
+      const payload: AuthStatusResponse = {
+        authMode,
+        authenticated: Boolean(actor),
+        user: actor,
+        loginUrl: null,
+        baseDomain: deps.baseDomain,
+      };
+      res.json(payload);
+    }),
+  );
+
+  router.get(
     '/session',
     wrap(async (req, res) => {
       const user = await resolveActor(req);
-      const allUsers = await deps.uow.users.list();
+      const allUsers =
+        user.role === 'admin' && deps.capabilities?.authMode !== 'truemoi-oauth'
+          ? await deps.uow.users.list()
+          : [user];
       res.json({
         user,
         availableOperators: allUsers,
@@ -132,7 +196,8 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
 
   router.get(
     '/architecture',
-    wrap(async (_req, res) => {
+    wrap(async (req, res) => {
+      await resolveActor(req);
       const [modules, jobs] = await Promise.all([
         collectModuleMetadata(deps.uow),
         deps.uow.jobs.listAll(),
@@ -153,26 +218,33 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
     }),
   );
 
-  // Server-Sent Events stream for live DomainEventBus observability
-  router.get('/events', (req, res) => {
-    res.setHeader('Content-Type', 'text/event-stream');
-    res.setHeader('Cache-Control', 'no-cache');
-    res.setHeader('Connection', 'keep-alive');
-    res.flushHeaders?.();
+  // Server-Sent Events stream for live DomainEventBus observability (auth-guarded)
+  router.get(
+    '/events',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      res.setHeader('Content-Type', 'text/event-stream');
+      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('Connection', 'keep-alive');
+      res.flushHeaders?.();
 
-    const unsubscribe = deps.eventBus.on('*', (event) => {
-      res.write(`data: ${JSON.stringify(event)}\n\n`);
-    });
+      const unsubscribe = deps.eventBus.on('*', (event) => {
+        if (actor.role !== 'admin' && event.actorUserId && event.actorUserId !== actor.id) {
+          return;
+        }
+        res.write(`data: ${JSON.stringify(event)}\n\n`);
+      });
 
-    const keepAlive = setInterval(() => {
-      res.write(': keepalive\n\n');
-    }, 20_000);
+      const keepAlive = setInterval(() => {
+        res.write(': keepalive\n\n');
+      }, 20_000);
 
-    req.on('close', () => {
-      clearInterval(keepAlive);
-      unsubscribe();
-    });
-  });
+      req.on('close', () => {
+        clearInterval(keepAlive);
+        unsubscribe();
+      });
+    }),
+  );
 
   // ── Instances ───────────────────────────────────────────────────────────────
   router.get(
@@ -388,6 +460,75 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
       if (!backup) throw new NotFoundError('Backup not found');
       const part = backup.parts.find((p) => p.kind === req.params.kind);
       if (!part) throw new NotFoundError('Backup artifact not found');
+
+      // 1) Try streaming real local archive from Bench archived-backups (with path confinement guard)
+      if (deps.backupRoot) {
+        const baseDir = resolve(deps.backupRoot);
+        const artifactPath = resolve(baseDir, part.relativePath);
+        const rel = relative(baseDir, artifactPath);
+        if (
+          rel &&
+          !rel.startsWith('..') &&
+          !isAbsolute(rel) &&
+          artifactPath.startsWith(baseDir + sep)
+        ) {
+          try {
+            const meta = await lstat(artifactPath);
+            if (meta.isFile() && !meta.isSymbolicLink()) {
+              const dlName = basename(artifactPath);
+              const contentType = dlName.endsWith('.json')
+                ? 'application/json'
+                : dlName.endsWith('.gz')
+                  ? 'application/gzip'
+                  : 'application/x-tar';
+              res.setHeader('Content-Type', contentType);
+              res.setHeader('Content-Length', String(meta.size));
+              res.setHeader('Content-Disposition', `attachment; filename="${dlName}"`);
+              createReadStream(artifactPath).pipe(res);
+              return;
+            }
+          } catch {
+            // Fall through to S3 or simulated manifest
+          }
+        }
+      }
+
+      // 2) Try streaming from off-host S3 bucket when real object key and credentials exist
+      if (part.s3ObjectKey && deps.encryptionKey && deps.capabilities?.provisioningMode === 'frappe-bench') {
+        const [settings, encryptedCreds] = await Promise.all([
+          deps.uow.backups.getSiteBackupSettings(),
+          deps.uow.backups.getSiteBackupCredentials(),
+        ]);
+        if (settings.s3Endpoint && settings.s3Bucket && settings.s3Region && encryptedCreds) {
+          const client = new S3Client({
+            endpoint: settings.s3Endpoint,
+            region: settings.s3Region,
+            forcePathStyle: true,
+            credentials: {
+              accessKeyId: decryptCredential(encryptedCreds.accessKeyCiphertext, deps.encryptionKey),
+              secretAccessKey: decryptCredential(encryptedCreds.secretKeyCiphertext, deps.encryptionKey),
+            },
+          });
+          try {
+            const s3Obj = await client.send(
+              new GetObjectCommand({ Bucket: settings.s3Bucket, Key: part.s3ObjectKey }),
+            );
+            if (s3Obj.Body instanceof Readable) {
+              const dlName = basename(part.s3ObjectKey);
+              res.setHeader('Content-Type', s3Obj.ContentType ?? 'application/octet-stream');
+              res.setHeader('Content-Disposition', `attachment; filename="${dlName}"`);
+              s3Obj.Body.on('end', () => client.destroy());
+              s3Obj.Body.on('error', () => client.destroy());
+              s3Obj.Body.pipe(res);
+              return;
+            }
+          } catch {
+            client.destroy();
+          }
+        }
+      }
+
+      // 3) Fallback manifest metadata download when running in simulated preview mode
       const filename = `${backup.siteName}-${part.kind}-${backup.id}.manifest.json`;
       res.setHeader('Content-Type', 'application/json');
       res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
@@ -416,6 +557,51 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
       const actor = await resolveActor(req);
       const websites = await deps.websiteService.listVisible(actor);
       res.json({ websites });
+    }),
+  );
+
+  router.get(
+    '/websites/:id/preview',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const website = await deps.websiteService.getFor(actor, req.params.id);
+      const slug = typeof req.query.slug === 'string' ? req.query.slug : 'home';
+      const page =
+        website.pages.find((p) => p.slug === slug) ??
+        website.pages.find((p) => p.slug === 'home') ??
+        website.pages[0];
+      if (!page) throw new NotFoundError('Website page not found');
+      const html = renderWebsitePage(
+        website,
+        page,
+        website.customDomain || website.hostname,
+        { preview: true },
+      );
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(html);
+    }),
+  );
+
+  router.get(
+    '/websites/:id/preview/:slug',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const website = await deps.websiteService.getFor(actor, req.params.id);
+      const page =
+        website.pages.find((p) => p.slug === req.params.slug) ??
+        website.pages.find((p) => p.slug === 'home') ??
+        website.pages[0];
+      if (!page) throw new NotFoundError('Website page not found');
+      const html = renderWebsitePage(
+        website,
+        page,
+        website.customDomain || website.hostname,
+        { preview: true },
+      );
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(html);
     }),
   );
 
@@ -754,6 +940,15 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
       res.json({ summary });
     }),
   );
+
+  router.use((_req: Request, res: Response) => {
+    res.status(404).json({
+      error: {
+        code: 'NOT_FOUND',
+        message: 'API endpoint not found',
+      },
+    });
+  });
 
   // Unified Error Handler
   router.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {

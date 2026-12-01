@@ -38,6 +38,7 @@ import type {
   InstanceCredentialRecord,
   InstanceRepository,
   JobQueueRepository,
+  SessionRepository,
   UnitOfWork,
   UpdateInstanceData,
   UpdateWebsiteData,
@@ -63,6 +64,8 @@ interface DynamicPrismaClient {
   auditLog: any;
   backupSnapshot: any;
   webhook: any;
+  session: any;
+  oAuthTransaction: any;
 }
 /* eslint-enable @typescript-eslint/no-explicit-any */
 
@@ -266,6 +269,7 @@ export class PrismaUnitOfWork implements UnitOfWork {
   readonly backups: BackupRepository;
   readonly audit: AuditRepository;
   readonly webhooks: WebhookRepository;
+  readonly sessions: SessionRepository;
 
   private constructor(private readonly prisma: DynamicPrismaClient) {
     this.users = {
@@ -867,6 +871,70 @@ export class PrismaUnitOfWork implements UnitOfWork {
       },
       delete: async (id) => {
         await prisma.webhook.delete({ where: { id } });
+      },
+    };
+
+    this.sessions = {
+      createOAuthTransaction: async (input) => {
+        await prisma.oAuthTransaction.create({
+          data: {
+            state: input.state,
+            codeVerifier: input.codeVerifier,
+            nonce: input.nonce,
+            redirectUri: input.redirectUri,
+            createdAt: input.createdAt,
+            expiresAt: input.expiresAt,
+          },
+        });
+      },
+      consumeOAuthTransaction: async (state, now) => {
+        return prisma.$transaction(async (tx) => {
+          const row = await tx.oAuthTransaction.findUnique({ where: { state } });
+          if (!row) return null;
+          await tx.oAuthTransaction.delete({ where: { state } });
+          const expiresAt = row.expiresAt instanceof Date ? row.expiresAt : new Date(row.expiresAt);
+          if (expiresAt.getTime() < now.getTime()) return null;
+          return {
+            state: String(row.state),
+            codeVerifier: String(row.codeVerifier),
+            nonce: String(row.nonce),
+            redirectUri: String(row.redirectUri),
+            createdAt: row.createdAt instanceof Date ? row.createdAt : new Date(row.createdAt),
+            expiresAt,
+          };
+        });
+      },
+      deleteExpiredOAuthTransactions: async (now) => {
+        await prisma.oAuthTransaction.deleteMany({
+          where: { expiresAt: { lt: now } },
+        });
+      },
+      createSession: async (input) => {
+        await prisma.session.create({
+          data: {
+            tokenHash: input.tokenHash,
+            userId: input.userId,
+            accessToken: input.accessToken ?? null,
+            refreshToken: input.refreshToken ?? null,
+            expiresAt: input.expiresAt,
+          },
+        });
+      },
+      findSessionUserByTokenHash: async (tokenHash, now) => {
+        const row = await prisma.session.findUnique({
+          where: { tokenHash },
+          include: { user: true },
+        });
+        if (!row) return null;
+        const expiresAt = row.expiresAt instanceof Date ? row.expiresAt : new Date(row.expiresAt);
+        if (expiresAt.getTime() < now.getTime()) {
+          await prisma.session.delete({ where: { tokenHash } }).catch(() => undefined);
+          return null;
+        }
+        return row.user ? toUser(row.user) : null;
+      },
+      deleteSessionByTokenHash: async (tokenHash) => {
+        await prisma.session.deleteMany({ where: { tokenHash } });
       },
     };
   }

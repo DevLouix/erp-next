@@ -37,6 +37,7 @@ export function BackupsPage({ currentUser }: BackupsPageProps) {
   const [s3Region, setS3Region] = useState('');
   const [s3AccessKeyId, setS3AccessKeyId] = useState('');
   const [s3SecretAccessKey, setS3SecretAccessKey] = useState('');
+  const [clearS3Credentials, setClearS3Credentials] = useState(false);
 
   const [snapshotLabel, setSnapshotLabel] = useState('');
   const [importJson, setImportJson] = useState('');
@@ -80,15 +81,26 @@ export function BackupsPage({ currentUser }: BackupsPageProps) {
         s3Endpoint: s3Endpoint || null,
         s3Bucket: s3Bucket || null,
         s3Region: s3Region || null,
-        s3AccessKeyId: s3AccessKeyId || undefined,
-        s3SecretAccessKey: s3SecretAccessKey || undefined,
+        s3AccessKeyId: clearS3Credentials ? undefined : s3AccessKeyId || undefined,
+        s3SecretAccessKey: clearS3Credentials ? undefined : s3SecretAccessKey || undefined,
+        clearS3Credentials,
       });
       setSettings(res.settings);
       setS3AccessKeyId('');
       setS3SecretAccessKey('');
+      setClearS3Credentials(false);
       setNotice('Automated backup policy and S3 target updated.');
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : 'Failed to save backup settings');
+    }
+  };
+
+  const handleDownload = async (url: string, fallbackName: string) => {
+    setError(null);
+    try {
+      await api.downloadFile(url, fallbackName);
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.message : 'Download failed');
     }
   };
 
@@ -170,14 +182,20 @@ export function BackupsPage({ currentUser }: BackupsPageProps) {
                 </div>
                 <div className="flex flex-wrap gap-2 pt-1">
                   {b.parts.map((part) => (
-                    <a
+                    <button
                       key={part.kind}
-                      href={`/api/site-backups/${encodeURIComponent(b.id)}/files/${part.kind}`}
+                      type="button"
+                      onClick={() =>
+                        void handleDownload(
+                          `/api/site-backups/${encodeURIComponent(b.id)}/files/${part.kind}`,
+                          `${b.siteName}-${part.kind}`,
+                        )
+                      }
                       className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 text-emerald-700 dark:text-emerald-400 font-mono"
                     >
                       <Download className="w-3 h-3" />
                       {part.kind}
-                    </a>
+                    </button>
                   ))}
                 </div>
               </div>
@@ -215,14 +233,20 @@ export function BackupsPage({ currentUser }: BackupsPageProps) {
                     <td className="py-3.5 px-4">
                       <div className="flex flex-wrap gap-2">
                         {b.parts.map((part) => (
-                          <a
+                          <button
                             key={part.kind}
-                            href={`/api/site-backups/${encodeURIComponent(b.id)}/files/${part.kind}`}
+                            type="button"
+                            onClick={() =>
+                              void handleDownload(
+                                `/api/site-backups/${encodeURIComponent(b.id)}/files/${part.kind}`,
+                                `${b.siteName}-${part.kind}`,
+                              )
+                            }
                             className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 hover:underline font-mono"
                           >
                             <Download className="w-3 h-3" />
                             {part.kind}
-                          </a>
+                          </button>
                         ))}
                       </div>
                     </td>
@@ -321,19 +345,33 @@ export function BackupsPage({ currentUser }: BackupsPageProps) {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <input
                   type="text"
+                  disabled={clearS3Credentials}
                   value={s3AccessKeyId}
                   onChange={(e) => setS3AccessKeyId(e.target.value)}
                   placeholder="Rotate S3 Access Key ID (optional)"
-                  className="min-h-[40px] px-3 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                  className="min-h-[40px] px-3 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg disabled:opacity-45"
                 />
                 <input
                   type="password"
+                  disabled={clearS3Credentials}
                   value={s3SecretAccessKey}
                   onChange={(e) => setS3SecretAccessKey(e.target.value)}
                   placeholder="Rotate S3 Secret Key (optional)"
-                  className="min-h-[40px] px-3 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                  className="min-h-[40px] px-3 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg disabled:opacity-45"
                 />
               </div>
+
+              {settings?.s3CredentialsConfigured && (
+                <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
+                  <input
+                    type="checkbox"
+                    checked={clearS3Credentials}
+                    onChange={(e) => setClearS3Credentials(e.target.checked)}
+                    className="w-4 h-4 accent-red-600"
+                  />
+                  <span>Clear stored encrypted S3 credentials on save</span>
+                </label>
+              )}
 
               <button
                 type="submit"
@@ -353,13 +391,16 @@ export function BackupsPage({ currentUser }: BackupsPageProps) {
                   Control Plane Snapshots (JSON)
                 </h3>
               </div>
-              <a
-                href="/api/admin/backup/export"
+              <button
+                type="button"
+                onClick={() =>
+                  void handleDownload('/api/admin/backup/export', 'erpnext-platform-snapshot.json')
+                }
                 className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:underline"
               >
                 <FileJson className="w-3.5 h-3.5" />
                 Export Live State
-              </a>
+              </button>
             </div>
 
             <form onSubmit={handleCreateSnapshot} className="flex flex-col sm:flex-row gap-2">
@@ -395,13 +436,19 @@ export function BackupsPage({ currentUser }: BackupsPageProps) {
                     </div>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
-                    <a
-                      href={`/api/admin/backup/${encodeURIComponent(snap.id)}/download`}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleDownload(
+                          `/api/admin/backup/${encodeURIComponent(snap.id)}/download`,
+                          `erpnext-platform-snapshot-${snap.id}.json`,
+                        )
+                      }
                       className="p-2 text-slate-500 hover:text-emerald-700"
                       aria-label="Download snapshot"
                     >
                       <Download className="w-4 h-4" />
-                    </a>
+                    </button>
                     <button
                       type="button"
                       onClick={async () => {

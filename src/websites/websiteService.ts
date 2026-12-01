@@ -128,6 +128,62 @@ export class WebsiteService {
     return updated;
   }
 
+  async switchTemplate(
+    user: User,
+    websiteId: string,
+    templateId: WebsiteTemplateId,
+    expectedVersion: number,
+  ): Promise<Website> {
+    const { website } = await this.getFor(user, websiteId);
+    await this.assertWebsiteEditable(website);
+    getWebsiteTemplate(templateId);
+
+    const wasPublished = website.status === 'published' ||
+      website.pages.some((page) => page.status === 'published');
+    if (wasPublished && website.siteStatus !== 'ready') {
+      throw new ValidationError('Wait for the website site to be ready before switching a live template');
+    }
+    const publishedAt = new Date();
+    const pages = createTemplatePages(templateId).map((page) =>
+      wasPublished
+        ? websitePageSchema.parse({
+            ...page,
+            status: 'published',
+            publishedBlocks: page.draftBlocks,
+            publishedAt,
+          })
+        : page,
+    );
+    const patch = {
+      templateId,
+      pages,
+      status: wasPublished ? 'published' as const : 'draft' as const,
+    };
+    const updated = wasPublished
+      ? await this.store.queueWebsitePublishJob(
+          website.instanceId,
+          patch,
+          expectedVersion,
+          this.config.PROVISION_MAX_ATTEMPTS,
+        )
+      : await this.store.updateWebsite(website.id, patch, expectedVersion);
+
+    await this.store.recordAudit({
+      actorUserId: user.id,
+      action: 'website.template_switched',
+      targetType: 'website',
+      targetId: website.id,
+      metadata: {
+        previousTemplate: website.templateId,
+        template: templateId,
+        pageCount: pages.length,
+        published: wasPublished,
+        version: updated.version,
+      },
+    });
+    return updated;
+  }
+
   async savePage(
     user: User,
     websiteId: string,

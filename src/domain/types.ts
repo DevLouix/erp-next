@@ -117,6 +117,7 @@ export type WebsitePatch = Partial<
     | 'title'
     | 'siteStatus'
     | 'siteError'
+    | 'templateId'
     | 'tagline'
     | 'accentColor'
     | 'logoUrl'

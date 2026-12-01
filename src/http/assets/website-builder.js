@@ -109,6 +109,14 @@
         await request(button.dataset.url, 'DELETE', {
           expectedVersion: Number(button.dataset.version),
         });
+      } else if (action === 'switch-template') {
+        if (!window.confirm(
+          'This replaces all current pages. If your website is live, the new template will be published. Your brand settings and domains will stay. Continue?',
+        )) return;
+        await request(button.dataset.url, 'POST', {
+          templateId: button.dataset.templateId,
+          expectedVersion: Number(button.dataset.version),
+        });
       } else if (action === 'publish' || action === 'unpublish') {
         await request(button.dataset.url, 'POST', {
           expectedVersion: Number(button.dataset.version),

@@ -178,6 +178,13 @@ primary domain while preserving the requested path. Website domains route to the
 Frappe frontend and do not replace the ERP workspace hostname. Deleting the ERP
 workspace also removes its linked website site and website-domain routes.
 
+The template gallery remains available in the builder. Applying a different
+template replaces the site's pages; branding and domains are preserved, and a
+live site publishes the replacement asynchronously. Until a homepage is
+published, the public root shows an unindexed publication notice rather than a
+Frappe login screen. Website editing stays in the ERP workspace's platform
+builder; visitors do not need a Frappe account to view the public site.
+
 Add the primary domain first, then add aliases from the website's domain panel.
 Each hostname needs the displayed TXT verification record and must resolve to
 the website ingress (typically with a CNAME; use your DNS provider's ALIAS/ANAME

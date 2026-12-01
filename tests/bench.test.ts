@@ -163,13 +163,24 @@ describe('BenchClient command construction', () => {
       expect(importedBatches[1]).toEqual(expect.arrayContaining([
         expect.objectContaining({ doctype: 'Web Page', route: 'about', published: 0 }),
       ]));
+      await client.publishWebsite(site, []);
+      expect(importedBatches[2]).toEqual(expect.arrayContaining([
+        expect.objectContaining({ doctype: 'Website Settings', hide_login: 1 }),
+        expect.objectContaining({
+          doctype: 'Web Page',
+          route: 'home',
+          published: 1,
+          main_section_html: expect.stringContaining('This website is not published yet'),
+          javascript: '',
+        }),
+      ]));
       await expect(
         client.publishWebsite(site, [{
           slug: '../outside', title: 'Unsafe', metaTitle: '', metaDescription: '', css: '', html: 'unsafe',
         }]),
       ).rejects.toThrow('invalid or duplicate page URL');
       expect(await readFile(join(websitePath, '.platform-pages.json'), 'utf8'))
-        .toBe(JSON.stringify({ files: [], pendingDelete: [], pages: ['home'] }));
+        .toBe(JSON.stringify({ files: [], pendingDelete: [], pages: [] }));
     } finally {
       await rm(root, { recursive: true, force: true });
     }

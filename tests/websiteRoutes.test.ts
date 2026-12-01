@@ -73,6 +73,7 @@ describe('website routes', () => {
           : page
       )),
     });
+    await ctx.store.completeJob((await ctx.store.findLatestJobForInstance(instance.id))!.id);
     const publishedBuilder = await ctx.app.inject({
       method: 'GET',
       url: `/dashboard/instances/${encodeURIComponent(instance.id)}/website?page=${encodeURIComponent(home.id)}`,
@@ -80,6 +81,23 @@ describe('website routes', () => {
     });
     expect(publishedBuilder.body).toContain('Save and publish changes');
     expect(publishedBuilder.body).toContain('Publish section changes');
+    expect(publishedBuilder.body).toContain('Website templates');
+
+    const readyWebsite = await ctx.store.findWebsiteByInstanceId(instance.id);
+    const switched = await ctx.app.inject({
+      method: 'POST',
+      url: `/api/websites/${encodeURIComponent(website.id)}/template`,
+      headers: { cookie },
+      payload: {
+        templateId: 'saas',
+        expectedVersion: readyWebsite!.version,
+      },
+    });
+    expect(switched.statusCode).toBe(202);
+    expect(switched.json().website.templateId).toBe('saas');
+    expect(switched.json().website.pages.every(
+      (page: { status: string }) => page.status === 'published',
+    )).toBe(true);
 
     const other = await loginAs(ctx, {
       sub: 'different-owner',

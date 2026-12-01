@@ -557,9 +557,7 @@ export class ProvisioningWorker {
       );
       if (!(await this.isJobRunning(job))) return 'skipped';
       await this.deps.health.waitForHealthy(website.hostname);
-      if (website.pages.some((page) => page.slug === 'home' && page.status === 'published')) {
-        await this.deps.health.waitForWebsitePage(website.hostname, 'home');
-      }
+      await this.deps.health.waitForWebsitePage(website.hostname, 'home');
       if (!(await this.isJobRunning(job))) return 'skipped';
       const completed = await this.deps.store.completeWebsiteProvisioningJob(
         job.id,
@@ -613,7 +611,8 @@ export class ProvisioningWorker {
       const publishedPages = this.renderPublishedWebsitePages(website);
       await this.deps.bench.publishWebsite(website.siteName, publishedPages);
       if (!(await this.isJobRunning(job))) return 'skipped';
-      for (const page of publishedPages) {
+      await this.deps.health.waitForWebsitePage(website.hostname, 'home');
+      for (const page of publishedPages.filter((publishedPage) => publishedPage.slug !== 'home')) {
         await this.deps.health.waitForWebsitePage(website.hostname, page.slug);
         if (!(await this.isJobRunning(job))) return 'skipped';
       }

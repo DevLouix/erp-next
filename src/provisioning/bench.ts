@@ -173,10 +173,6 @@ export class BenchClient {
         throw new Error(`Website HTML did not contain the expected page marker for ${page.slug}`);
       }
     }
-    if (!unique.has('home')) {
-      throw new Error('Website publish must include a published homepage');
-    }
-
     const sitePath = join(this.config.benchPath, 'sites', siteName);
     const siteDirectory = await lstat(sitePath);
     if (!siteDirectory.isDirectory() || siteDirectory.isSymbolicLink()) {
@@ -200,6 +196,7 @@ export class BenchClient {
         doctype: 'Website Settings',
         name: 'Website Settings',
         home_page: 'home',
+        hide_login: 1,
       },
       ...pages.map((page) => ({
         doctype: 'Web Page',
@@ -217,8 +214,27 @@ export class BenchClient {
         meta_title: page.metaTitle,
         meta_description: page.metaDescription,
       })),
+      ...(!unique.has('home')
+        ? [{
+            doctype: 'Web Page',
+            name: 'platform-website-home',
+            title: 'Website not published',
+            route: 'home',
+            published: 1,
+            content_type: 'HTML',
+            main_section_html: '<main data-website-page="home"><section class="section"><div class="section-inner"><h1>This website is not published yet</h1><p>The owner has not published the homepage.</p></div></section></main>',
+            show_title: 0,
+            full_width: 1,
+            insert_style: 1,
+            css: 'body { margin: 0; color: #17231f; font: 16px/1.65 system-ui, sans-serif; } .section { padding: 4rem 1.5rem; } .section-inner { width: min(100%, 720px); margin: 0 auto; }',
+            javascript: '',
+            meta_title: 'Website not published',
+            meta_description: 'This website is not published yet.',
+            set_meta_tags: 0,
+          }]
+        : []),
       ...[...previousSlugs]
-        .filter((slug) => !unique.has(slug))
+        .filter((slug) => slug !== 'home' && !unique.has(slug))
         .map((slug) => ({
           doctype: 'Web Page',
           name: `platform-website-${slug}`,

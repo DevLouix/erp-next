@@ -10,6 +10,7 @@ import {
   websiteBlockSchema,
   websiteDomainBody,
   websiteSettingsBody,
+  switchWebsiteTemplateBody,
   type WebsitePage,
 } from '../../websites/types.js';
 import { getAuth, requireAuth, requirePageAuth } from '../../auth/middleware.js';
@@ -24,6 +25,7 @@ const savePageBody = expectedVersionSchema.extend({
   settings: pageSettingsBody,
   blocks: z.array(websiteBlockSchema).min(1).max(32),
 });
+const switchTemplateBody = expectedVersionSchema.extend(switchWebsiteTemplateBody.shape);
 const addBlockBody = expectedVersionSchema.extend({
   type: z.enum(WEBSITE_BLOCK_TYPES),
 });
@@ -106,6 +108,7 @@ function builderPage(
   website: Website,
   domainAliases: WebsiteDomainAlias[],
   selectedPage: WebsitePage | null,
+  templates: ReturnType<WebsiteService['templates']>,
   user: User,
   message = '',
 ): string {
@@ -143,6 +146,21 @@ function builderPage(
       </div>
       <button class="action secondary" type="submit" ${busy ? 'disabled' : ''}>Save identity</button>
     </form>
+  </section>`;
+  const templateChooser = `<section class="card website-template-chooser">
+    <div class="workspace-section-heading"><div><h2>Website templates</h2><p class="muted">Switch the page layout while keeping your brand settings and domains.</p></div></div>
+    <p class="website-template-notice"><strong>Replacing a template replaces all current pages.</strong> If your site is live, the new template pages will be published after the update completes. Review starter copy before sharing it.</p>
+    <div class="website-template-grid">${templates.map((template) => `<article class="card website-template-card">
+      <div class="website-template-copy"><p class="eyebrow">${template.pages.length} starter pages${template.id === website.templateId ? ' · Current' : ''}</p>
+        <h3>${escapeHtml(template.name)}</h3><p>${escapeHtml(template.description)}</p></div>
+      <div class="website-template-pages" role="group" aria-label="Included pages">${template.pages.map((page) => `<span>${escapeHtml(page.title)}</span>`).join('')}</div>
+      <button class="action secondary" type="button" data-website-action="switch-template"
+        data-url="/api/websites/${encodeURIComponent(website.id)}/template"
+        data-template-id="${escapeHtml(template.id)}" data-version="${website.version}"
+        ${busy || website.siteStatus !== 'ready' ? 'disabled' : ''}>
+        ${template.id === website.templateId ? 'Reset to this template' : 'Use this template'}
+      </button>
+    </article>`).join('')}</div>
   </section>`;
   const pages = `<section class="card website-pages-panel">
     <div class="workspace-section-heading"><div><h2>Pages</h2><p class="muted">Edit drafts, preview privately, and publish when ready.</p></div></div>
@@ -239,6 +257,7 @@ function builderPage(
       <div class="page-heading"><div><p class="muted">Website builder</p><h1>${escapeHtml(website.title)}</h1></div></div>
     </div>
     ${statusPanel}
+    ${templateChooser}
     <div class="website-builder-grid">${settings}<div>${pages}${editor}</div>${domain}</div>
     <template id="websiteItemTemplate"><div class="website-item" data-website-item>
       <label>Item title<input name="itemTitle" maxlength="180"></label>
@@ -283,6 +302,19 @@ export function registerWebsiteRoutes(
     const body = expectedVersionSchema.extend({ settings: websiteSettingsBody }).parse(request.body ?? {});
     const website = await websiteService.updateSettings(user, id, body.settings, body.expectedVersion);
     reply.send({ website });
+  });
+
+  app.post('/api/websites/:id/template', { preHandler: requireAuth }, async (request, reply) => {
+    const { user } = getAuth(request);
+    const { id } = websiteIdParams.parse(request.params);
+    const body = switchTemplateBody.parse(request.body ?? {});
+    const website = await websiteService.switchTemplate(
+      user,
+      id,
+      body.templateId,
+      body.expectedVersion,
+    );
+    reply.code(website.siteStatus === 'publishing' ? 202 : 200).send({ website });
   });
 
   app.post('/api/websites/:id/pages', { preHandler: requireAuth }, async (request, reply) => {
@@ -457,7 +489,7 @@ export function registerWebsiteRoutes(
       website.pages[0] ??
       null;
     reply.type('text/html').send(
-      builderPage(website, domainAliases, selectedPage, user, query.error ?? ''),
+      builderPage(website, domainAliases, selectedPage, websiteService.templates(), user, query.error ?? ''),
     );
   });
 

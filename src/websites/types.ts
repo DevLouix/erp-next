@@ -122,6 +122,10 @@ export const createWebsiteBody = z.object({
   templateId: z.enum(WEBSITE_TEMPLATES),
 });
 
+export const switchWebsiteTemplateBody = z.object({
+  templateId: z.enum(WEBSITE_TEMPLATES),
+});
+
 export const websiteSettingsBody = z.object({
   title: z.string().trim().min(1).max(120),
   tagline: z.string().trim().max(240),

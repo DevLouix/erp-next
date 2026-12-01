@@ -75,6 +75,7 @@ async function provisionWebsite(
   await expect(worker.processJob(job!)).resolves.toBe('ready');
   const ready = await store.findWebsiteByInstanceId(instance.id);
   expect(ready?.siteStatus).toBe('ready');
+  expect(health.websitePages).toContainEqual({ hostname: created.hostname, slug: 'home' });
   return { website: ready!, worker, bench, health, ingress };
 }
 
@@ -156,6 +157,31 @@ describe('dedicated Frappe website lifecycle', () => {
     expect(savedHome.status).toBe('published');
     expect(savedHome.publishedBlocks).toEqual(changedBlocks);
     expect((await store.findLatestJobForInstance(instance.id))?.type).toBe('website-publish');
+  });
+
+  it('switches templates without changing branding and republishes live pages', async () => {
+    const instance = await seedReadyInstance();
+    const { website, worker, bench } = await provisionWebsite(instance);
+    const originalHome = website.pages.find((page) => page.slug === 'home')!;
+    await websites.publishPage(owner, website.id, originalHome.id, website.version);
+    await worker.processJob((await store.claimNextJob(new Date()))!);
+
+    const liveWebsite = (await store.findWebsiteByInstanceId(instance.id))!;
+    const switched = await websites.switchTemplate(owner, liveWebsite.id, 'agency', liveWebsite.version);
+    expect(switched.templateId).toBe('agency');
+    expect(switched.title).toBe(liveWebsite.title);
+    expect(switched.accentColor).toBe(liveWebsite.accentColor);
+    expect(switched.pages.every((page) => page.status === 'published')).toBe(true);
+    expect(switched.siteStatus).toBe('publishing');
+
+    await expect(worker.processJob((await store.claimNextJob(new Date()))!)).resolves.toBe('ready');
+    expect(bench.publishedWebsites.at(-1)?.pages.map((page) => page.slug)).toEqual([
+      'home',
+      'work',
+      'about',
+      'contact',
+    ]);
+    expect((await store.findWebsiteByInstanceId(instance.id))?.templateId).toBe('agency');
   });
 
   it('deletes a non-home page and removes its published route', async () => {

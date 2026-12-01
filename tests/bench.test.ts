@@ -114,6 +114,39 @@ describe('BenchClient command construction', () => {
     ]);
   });
 
+  it('publishes website pages into the dedicated Frappe site and removes unpublished routes', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'erpnext-website-test-'));
+    const site = 'website-acme.apps.example.test';
+    const websitePath = join(root, 'sites', site, 'www');
+    await mkdir(websitePath, { recursive: true });
+    const client = new BenchClient(new RecordingRunner(), {
+      benchBin: 'bench',
+      benchPath: root,
+      mariadbRootPassword: SECRETS.root,
+      erpnextAdminPassword: SECRETS.admin,
+      erpnextApp: 'erpnext',
+    });
+
+    try {
+      await client.publishWebsite(site, [
+        { slug: 'home', html: '<main data-website-page="home">Home</main>' },
+        { slug: 'about', html: '<main data-website-page="about">About</main>' },
+      ]);
+      expect(await readFile(join(websitePath, 'index.html'), 'utf8')).toContain('data-website-page="home"');
+      expect(await readFile(join(websitePath, 'about.html'), 'utf8')).toContain('data-website-page="about"');
+
+      await client.publishWebsite(site, [
+        { slug: 'home', html: '<main data-website-page="home">Updated</main>' },
+      ]);
+      await expect(readFile(join(websitePath, 'about.html'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(
+        client.publishWebsite(site, [{ slug: '../outside', html: 'unsafe' }]),
+      ).rejects.toThrow('invalid or duplicate page URL');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('creates and archives complete Bench database and file backups', async () => {
     const root = await mkdtemp(join(tmpdir(), 'erpnext-backup-test-'));
     const site = 'acme.apps.example.test';

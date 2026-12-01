@@ -152,6 +152,10 @@ services:
     entrypoint: [bash, -c]
     command:
       - |
+        if [ -d "sites/${BOOTSTRAP_SITE:-frontend}" ]; then
+          echo "Site ${BOOTSTRAP_SITE:-frontend} already exists, skipping creation";
+          exit 0;
+        fi
         wait-for-it -t 120 frappe-db:3306;
         wait-for-it -t 120 frappe-redis-cache:6379;
         wait-for-it -t 120 frappe-redis-queue:6379;

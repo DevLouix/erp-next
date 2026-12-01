@@ -4,13 +4,14 @@ import { join } from 'node:path';
 import { normalizeCustomDomain } from '../instances/validation.js';
 
 export interface DomainIngress {
-  configure(domain: string): Promise<void>;
+  configure(domain: string, surface?: 'erp' | 'website'): Promise<void>;
   remove(domain: string): Promise<void>;
 }
 
 export interface TraefikFileIngressOptions {
   routesDir: string;
   upstreamUrl: string;
+  websiteUpstreamUrl?: string;
   certResolver: string;
   httpEntryPoint?: string;
   httpsEntryPoint?: string;
@@ -18,6 +19,7 @@ export interface TraefikFileIngressOptions {
 
 export class TraefikFileIngress implements DomainIngress {
   private readonly upstreamUrl: string;
+  private readonly websiteUpstreamUrl: string;
   private readonly certResolver: string;
   private readonly httpEntryPoint: string;
   private readonly httpsEntryPoint: string;
@@ -38,6 +40,18 @@ export class TraefikFileIngress implements DomainIngress {
       throw new Error('Custom-domain certificate resolver name is invalid');
     }
     this.upstreamUrl = upstream.origin;
+    const websiteUpstream = new URL(options.websiteUpstreamUrl ?? options.upstreamUrl);
+    if (
+      !['http:', 'https:'].includes(websiteUpstream.protocol) ||
+      websiteUpstream.username ||
+      websiteUpstream.password ||
+      websiteUpstream.pathname !== '/' ||
+      websiteUpstream.search ||
+      websiteUpstream.hash
+    ) {
+      throw new Error('Website custom-domain upstream must be an HTTP(S) URL without credentials');
+    }
+    this.websiteUpstreamUrl = websiteUpstream.origin;
     this.certResolver = options.certResolver;
     this.httpEntryPoint = options.httpEntryPoint ?? 'web';
     this.httpsEntryPoint = options.httpsEntryPoint ?? 'websecure';
@@ -48,13 +62,13 @@ export class TraefikFileIngress implements DomainIngress {
     }
   }
 
-  async configure(input: string): Promise<void> {
+  async configure(input: string, surface: 'erp' | 'website' = 'erp'): Promise<void> {
     const domain = this.normalize(input);
     await mkdir(this.options.routesDir, { recursive: true });
     const destination = this.routePath(domain);
     const temporary = `${destination}.${randomBytes(8).toString('hex')}.tmp`;
     try {
-      await writeFile(temporary, this.routeConfig(domain), { encoding: 'utf8', mode: 0o640, flag: 'wx' });
+      await writeFile(temporary, this.routeConfig(domain, surface), { encoding: 'utf8', mode: 0o640, flag: 'wx' });
       await rename(temporary, destination);
     } finally {
       await rm(temporary, { force: true });
@@ -77,11 +91,12 @@ export class TraefikFileIngress implements DomainIngress {
     return join(this.options.routesDir, `custom-domain-${id}.yml`);
   }
 
-  private routeConfig(domain: string): string {
+  private routeConfig(domain: string, surface: 'erp' | 'website'): string {
     const id = createHash('sha256').update(domain).digest('hex');
     const router = `custom-domain-${id}`;
     const service = `custom-domain-${id}`;
     const middleware = `custom-domain-${id}-https`;
+    const upstreamUrl = surface === 'website' ? this.websiteUpstreamUrl : this.upstreamUrl;
     return [
       'http:',
       '  routers:',
@@ -104,7 +119,7 @@ export class TraefikFileIngress implements DomainIngress {
       '  services:',
       `    ${service}:`,
       '      loadBalancer:',
-      `        servers: [{ url: ${JSON.stringify(this.upstreamUrl)} }]`,
+      `        servers: [{ url: ${JSON.stringify(upstreamUrl)} }]`,
       '',
     ].join('\n');
   }

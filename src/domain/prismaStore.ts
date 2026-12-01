@@ -24,7 +24,10 @@ import type {
   SiteBackupSettings,
   User,
   UserRole,
+  Website,
+  WebsitePatch,
 } from './types.js';
+import { websiteSchema } from '../websites/types.js';
 
 function toUser(row: {
   id: string;
@@ -77,6 +80,37 @@ function toInstance(row: {
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
+}
+
+function toWebsite(row: {
+  id: string;
+  instanceId: string;
+  siteName: string;
+  hostname: string;
+  siteStatus: string;
+  siteError: string | null;
+  slug: string;
+  templateId: string;
+  title: string;
+  tagline: string;
+  accentColor: string;
+  logoUrl: string;
+  status: string;
+  pages: unknown;
+  customDomain: string | null;
+  customDomainVerificationToken: string | null;
+  customDomainStatus: string | null;
+  customDomainCreatedAt: Date | null;
+  customDomainVerifiedAt: Date | null;
+  customDomainError: string | null;
+  version: number;
+  createdAt: Date;
+  updatedAt: Date;
+}): Website {
+  return websiteSchema.parse({
+    ...row,
+    pages: row.pages,
+  });
 }
 
 function toJob(row: {
@@ -499,6 +533,457 @@ export class PrismaStore implements Store {
               : instance.customDomainStatus,
             customDomainError: error,
           },
+        });
+      }
+      return true;
+    });
+  }
+
+  async createWebsite(
+    input: Pick<Website, 'instanceId' | 'siteName' | 'hostname' | 'slug' | 'templateId' | 'title' | 'pages'>,
+    maxAttempts: number,
+  ): Promise<Website> {
+    try {
+      const row = await this.prisma.$transaction(async (tx) => {
+        const website = await tx.website.create({
+          data: {
+            ...input,
+            pages: input.pages as Prisma.InputJsonValue,
+          },
+        });
+        await tx.provisioningJob.create({
+          data: { instanceId: input.instanceId, type: 'website-provision', maxAttempts },
+        });
+        return website;
+      });
+      return toWebsite(row);
+    } catch (err) {
+      if (isUniqueViolation(err)) {
+        const target = (err as { meta?: { target?: string[] } }).meta?.target ?? [];
+        throw new DuplicateError(
+          target.some((field) => field.includes('slug')) ? 'website_slug' : 'website_instance',
+          target.some((field) => field.includes('slug')) ? input.slug : input.instanceId,
+        );
+      }
+      throw err;
+    }
+  }
+
+  async queueWebsiteProvisioningJob(instanceId: string, maxAttempts: number): Promise<ProvisioningJob> {
+    return this.prisma.$transaction(async (tx) => {
+      const website = await tx.website.findUnique({ where: { instanceId } });
+      if (!website || !['failed', 'queued'].includes(website.siteStatus)) {
+        throw new ValidationError('This website cannot be provisioned in its current state');
+      }
+      const active = await tx.provisioningJob.findFirst({
+        where: { instanceId, status: { in: ['queued', 'running'] } },
+      });
+      if (active) throw new DuplicateError('active_job_for_instance', instanceId);
+      const latest = await tx.provisioningJob.findFirst({
+        where: { instanceId },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      });
+      const job = latest
+        ? await tx.provisioningJob.update({
+            where: { id: latest.id },
+            data: {
+              type: 'website-provision',
+              status: 'queued',
+              attempts: 0,
+              maxAttempts,
+              nextRunAt: new Date(),
+              lockedAt: null,
+              cleanupBeforeRun: website.siteStatus === 'failed',
+              lastError: null,
+              siteBackupId: null,
+              rollbackSiteBackupId: null,
+            },
+          })
+        : await tx.provisioningJob.create({
+            data: { instanceId, type: 'website-provision', maxAttempts },
+          });
+      await tx.website.update({
+        where: { id: website.id },
+        data: { siteStatus: 'provisioning', siteError: null, version: { increment: 1 } },
+      });
+      return toJob(job);
+    });
+  }
+
+  async completeWebsiteProvisioningJob(
+    jobId: string,
+    instanceId: string,
+    claim: { attempts: number; lockedAt: Date },
+  ): Promise<boolean> {
+    return this.prisma.$transaction(async (tx) => {
+      const website = await tx.website.findUnique({ where: { instanceId } });
+      if (!website) return false;
+      const completed = await tx.provisioningJob.updateMany({
+        where: {
+          id: jobId,
+          instanceId,
+          type: 'website-provision',
+          status: 'running',
+          attempts: claim.attempts,
+          lockedAt: claim.lockedAt,
+        },
+        data: { status: 'succeeded', lockedAt: null, lastError: null },
+      });
+      if (!completed.count) return false;
+      await tx.website.update({
+        where: { id: website.id },
+        data: { siteStatus: 'ready', siteError: null, version: { increment: 1 } },
+      });
+      return true;
+    });
+  }
+
+  async recordWebsiteProvisioningFailure(
+    jobId: string,
+    instanceId: string,
+    claim: { attempts: number; lockedAt: Date },
+    exhausted: boolean,
+    nextRunAt: Date,
+    error: string,
+  ): Promise<boolean> {
+    return this.prisma.$transaction(async (tx) => {
+      const failed = await tx.provisioningJob.updateMany({
+        where: {
+          id: jobId,
+          instanceId,
+          type: 'website-provision',
+          status: 'running',
+          attempts: claim.attempts,
+          lockedAt: claim.lockedAt,
+        },
+        data: {
+          status: exhausted ? 'failed' : 'queued',
+          lockedAt: null,
+          nextRunAt: exhausted ? undefined : nextRunAt,
+          lastError: error,
+        },
+      });
+      if (!failed.count) return false;
+      await tx.website.updateMany({
+        where: { instanceId },
+        data: {
+          siteStatus: exhausted ? 'failed' : 'provisioning',
+          siteError: error,
+          version: { increment: 1 },
+        },
+      });
+      return true;
+    });
+  }
+
+  async findWebsiteById(id: string): Promise<Website | null> {
+    const row = await this.prisma.website.findUnique({ where: { id } });
+    return row ? toWebsite(row) : null;
+  }
+
+  async findWebsiteByInstanceId(instanceId: string): Promise<Website | null> {
+    const row = await this.prisma.website.findUnique({ where: { instanceId } });
+    return row ? toWebsite(row) : null;
+  }
+
+  async findWebsiteBySlug(slug: string): Promise<Website | null> {
+    const row = await this.prisma.website.findUnique({ where: { slug } });
+    return row ? toWebsite(row) : null;
+  }
+
+  async findWebsiteByCustomDomain(domain: string): Promise<Website | null> {
+    const row = await this.prisma.website.findUnique({ where: { customDomain: domain } });
+    return row ? toWebsite(row) : null;
+  }
+
+  async listWebsites(): Promise<Website[]> {
+    const rows = await this.prisma.website.findMany({ orderBy: { createdAt: 'desc' } });
+    return rows.map(toWebsite);
+  }
+
+  async updateWebsite(
+    id: string,
+    patch: WebsitePatch,
+    expectedVersion?: number,
+  ): Promise<Website> {
+    const data: Prisma.WebsiteUpdateInput = {
+      ...patch,
+      ...(patch.pages ? { pages: patch.pages as Prisma.InputJsonValue } : {}),
+      version: { increment: 1 },
+    };
+    try {
+      if (expectedVersion !== undefined) {
+        const result = await this.prisma.website.updateMany({
+          where: { id, version: expectedVersion },
+          data,
+        });
+        if (result.count === 0) {
+          throw new ValidationError('This website changed in another session. Reload and try again.');
+        }
+        const row = await this.prisma.website.findUnique({ where: { id } });
+        if (!row) throw new Error(`Website not found: ${id}`);
+        return toWebsite(row);
+      }
+      return toWebsite(await this.prisma.website.update({ where: { id }, data }));
+    } catch (err) {
+      if (err instanceof ValidationError) throw err;
+      if (isUniqueViolation(err) && patch.customDomain) {
+        throw new DuplicateError('custom_domain', patch.customDomain);
+      }
+      throw err;
+    }
+  }
+
+  async queueWebsitePublishJob(
+    instanceId: string,
+    patch: WebsitePatch,
+    expectedVersion: number,
+    maxAttempts: number,
+  ): Promise<Website> {
+    return this.prisma.$transaction(async (tx) => {
+      const instance = await tx.instance.findUnique({ where: { id: instanceId } });
+      const website = await tx.website.findUnique({ where: { instanceId } });
+      if (!instance || instance.status !== 'ready' || !website || website.siteStatus !== 'ready') {
+        throw new ValidationError('The linked website site must be ready before publishing');
+      }
+      const active = await tx.provisioningJob.findFirst({
+        where: { instanceId, status: { in: ['queued', 'running'] } },
+      });
+      if (active) throw new DuplicateError('active_job_for_instance', instanceId);
+      const data: Prisma.WebsiteUpdateInput = {
+        ...patch,
+        ...(patch.pages ? { pages: patch.pages as Prisma.InputJsonValue } : {}),
+        siteStatus: 'publishing',
+        siteError: null,
+        version: { increment: 1 },
+      };
+      const changed = await tx.website.updateMany({
+        where: { id: website.id, version: expectedVersion },
+        data,
+      });
+      if (!changed.count) {
+        throw new ValidationError('This website changed in another session. Reload and try again.');
+      }
+      const latest = await tx.provisioningJob.findFirst({
+        where: { instanceId },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      });
+      if (latest) {
+        await tx.provisioningJob.update({
+          where: { id: latest.id },
+          data: {
+            type: 'website-publish',
+            status: 'queued',
+            attempts: 0,
+            maxAttempts,
+            nextRunAt: new Date(),
+            lockedAt: null,
+            cleanupBeforeRun: false,
+            lastError: null,
+            siteBackupId: null,
+            rollbackSiteBackupId: null,
+          },
+        });
+      } else {
+        await tx.provisioningJob.create({
+          data: { instanceId, type: 'website-publish', maxAttempts },
+        });
+      }
+      const updated = await tx.website.findUnique({ where: { id: website.id } });
+      if (!updated) throw new Error(`Website not found: ${website.id}`);
+      return toWebsite(updated);
+    });
+  }
+
+  async completeWebsitePublishJob(
+    jobId: string,
+    instanceId: string,
+    claim: { attempts: number; lockedAt: Date },
+  ): Promise<boolean> {
+    return this.prisma.$transaction(async (tx) => {
+      const website = await tx.website.findUnique({ where: { instanceId } });
+      if (!website) return false;
+      const completed = await tx.provisioningJob.updateMany({
+        where: {
+          id: jobId,
+          instanceId,
+          type: 'website-publish',
+          status: 'running',
+          attempts: claim.attempts,
+          lockedAt: claim.lockedAt,
+        },
+        data: { status: 'succeeded', lockedAt: null, lastError: null },
+      });
+      if (!completed.count) return false;
+      await tx.website.update({
+        where: { id: website.id },
+        data: { siteStatus: 'ready', siteError: null, version: { increment: 1 } },
+      });
+      return true;
+    });
+  }
+
+  async recordWebsitePublishFailure(
+    jobId: string,
+    instanceId: string,
+    claim: { attempts: number; lockedAt: Date },
+    exhausted: boolean,
+    nextRunAt: Date,
+    error: string,
+  ): Promise<boolean> {
+    return this.prisma.$transaction(async (tx) => {
+      const failed = await tx.provisioningJob.updateMany({
+        where: {
+          id: jobId,
+          instanceId,
+          type: 'website-publish',
+          status: 'running',
+          attempts: claim.attempts,
+          lockedAt: claim.lockedAt,
+        },
+        data: {
+          status: exhausted ? 'failed' : 'queued',
+          lockedAt: null,
+          nextRunAt: exhausted ? undefined : nextRunAt,
+          lastError: error,
+        },
+      });
+      if (!failed.count) return false;
+      await tx.website.updateMany({
+        where: { instanceId },
+        data: {
+          siteStatus: exhausted ? 'ready' : 'publishing',
+          siteError: error,
+          version: { increment: 1 },
+        },
+      });
+      return true;
+    });
+  }
+
+  async queueWebsiteDomainJob(
+    instanceId: string,
+    patch: WebsitePatch,
+    maxAttempts: number,
+  ): Promise<ProvisioningJob> {
+    return this.prisma.$transaction(async (tx) => {
+      const instance = await tx.instance.findUnique({ where: { id: instanceId } });
+      const website = await tx.website.findUnique({ where: { instanceId } });
+      const pages = website ? websiteSchema.shape.pages.parse(website.pages) : [];
+      if (
+        !instance ||
+        instance.status !== 'ready' ||
+        !website ||
+        website.siteStatus !== 'ready' ||
+        website.status !== 'published' ||
+        !pages.some((page) => page.slug === 'home' && page.status === 'published')
+      ) {
+        throw new ValidationError('A website domain requires a ready site with a published homepage');
+      }
+      const active = await tx.provisioningJob.findFirst({
+        where: { instanceId, status: { in: ['queued', 'running'] } },
+      });
+      if (active) throw new DuplicateError('active_job_for_instance', instanceId);
+      const latest = await tx.provisioningJob.findFirst({
+        where: { instanceId },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      });
+      const job = latest
+        ? await tx.provisioningJob.update({
+            where: { id: latest.id },
+            data: {
+              type: 'website-domain',
+              status: 'queued',
+              attempts: 0,
+              maxAttempts,
+              nextRunAt: new Date(),
+              lockedAt: null,
+              cleanupBeforeRun: false,
+              lastError: null,
+              siteBackupId: null,
+              rollbackSiteBackupId: null,
+            },
+          })
+        : await tx.provisioningJob.create({
+            data: { instanceId, type: 'website-domain', maxAttempts },
+          });
+      await tx.website.update({
+        where: { id: website.id },
+        data: { ...patch, version: { increment: 1 } },
+      });
+      return toJob(job);
+    });
+  }
+
+  async completeWebsiteDomainJob(
+    jobId: string,
+    instanceId: string,
+    claim: { attempts: number; lockedAt: Date },
+    removing: boolean,
+  ): Promise<boolean> {
+    return this.prisma.$transaction(async (tx) => {
+      const website = await tx.website.findUnique({ where: { instanceId } });
+      if (!website) return false;
+      const completed = await tx.provisioningJob.updateMany({
+        where: {
+          id: jobId,
+          instanceId,
+          type: 'website-domain',
+          status: 'running',
+          attempts: claim.attempts,
+          lockedAt: claim.lockedAt,
+        },
+        data: { status: 'succeeded', lockedAt: null, lastError: null },
+      });
+      if (completed.count === 0) return false;
+      await tx.website.update({
+        where: { id: website.id },
+        data: removing
+          ? {
+              customDomain: null,
+              customDomainVerificationToken: null,
+              customDomainStatus: null,
+              customDomainCreatedAt: null,
+              customDomainVerifiedAt: null,
+              customDomainError: null,
+              version: { increment: 1 },
+            }
+          : { customDomainStatus: 'active', customDomainError: null, version: { increment: 1 } },
+      });
+      return true;
+    });
+  }
+
+  async recordWebsiteDomainFailure(
+    jobId: string,
+    instanceId: string,
+    claim: { attempts: number; lockedAt: Date },
+    exhausted: boolean,
+    nextRunAt: Date,
+    error: string,
+  ): Promise<boolean> {
+    return this.prisma.$transaction(async (tx) => {
+      const failed = await tx.provisioningJob.updateMany({
+        where: {
+          id: jobId,
+          instanceId,
+          type: 'website-domain',
+          status: 'running',
+          attempts: claim.attempts,
+          lockedAt: claim.lockedAt,
+        },
+        data: {
+          status: exhausted ? 'failed' : 'queued',
+          lockedAt: null,
+          nextRunAt: exhausted ? undefined : nextRunAt,
+          lastError: error,
+        },
+      });
+      if (failed.count === 0) return false;
+      if (exhausted) {
+        await tx.website.updateMany({
+          where: { instanceId },
+          data: { customDomainStatus: 'failed', customDomainError: error, version: { increment: 1 } },
         });
       }
       return true;

@@ -4,6 +4,8 @@ A small SaaS control plane that lets customers sign in with **Truemoi** and crea
 their own **ERPNext** sites on **one existing Frappe Bench deployment**. Sites are
 provisioned with Frappe's built-in multitenancy: one shared application codebase,
 one existing MariaDB server, and a separate database + site directory per customer.
+Each ready ERP workspace can also have an optional public website on its own
+dedicated Frappe site.
 
 ```
 Hosting platform (this repo)                 Existing Frappe Bench (unchanged)
@@ -164,6 +166,23 @@ cert). Dokploy's Domains form expects a single hostname and rejects wildcard
 entries; this overlay defines the wildcard route with Traefik labels. Don't add
 a duplicate sites route in the Domains tab. `platform-postgres-test` stays off
 via its `test` profile.
+
+## Public Website Builder
+
+From a ready ERP workspace, open **Website** to create a public site from a
+starter template. The owner can edit pages and reusable content sections, preview
+drafts, publish or unpublish pages, update branding, and connect a separate
+website domain after DNS verification. Website domains route to the Frappe
+frontend and do not replace the ERP workspace hostname. Deleting the ERP
+workspace also removes its linked website site and website-domain route.
+
+Website page definitions and publishing state are stored in the platform
+PostgreSQL database; the generated HTML is written to the linked Frappe site's
+`www` directory. The portable `backup:export` snapshot currently contains
+accounts, ERP instances, and provisioning jobs, but not website definitions.
+Include the platform database and the shared Frappe `sites` volume in
+infrastructure-level backups to preserve website configuration and published
+content.
 
 ## Quick start (run the platform directly)
 

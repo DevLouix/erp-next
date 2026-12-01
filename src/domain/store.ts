@@ -18,6 +18,8 @@ import type {
   Session,
   User,
   UserRole,
+  Website,
+  WebsitePatch,
 } from './types.js';
 
 /**
@@ -90,6 +92,69 @@ export interface Store {
     removing: boolean,
   ): Promise<boolean>;
   recordCustomDomainFailure(
+    jobId: string,
+    instanceId: string,
+    claim: { attempts: number; lockedAt: Date },
+    exhausted: boolean,
+    nextRunAt: Date,
+    error: string,
+  ): Promise<boolean>;
+  // Public websites
+  createWebsite(
+    input: Pick<Website, 'instanceId' | 'siteName' | 'hostname' | 'slug' | 'templateId' | 'title' | 'pages'>,
+    maxAttempts: number,
+  ): Promise<Website>;
+  queueWebsiteProvisioningJob(instanceId: string, maxAttempts: number): Promise<ProvisioningJob>;
+  completeWebsiteProvisioningJob(
+    jobId: string,
+    instanceId: string,
+    claim: { attempts: number; lockedAt: Date },
+  ): Promise<boolean>;
+  recordWebsiteProvisioningFailure(
+    jobId: string,
+    instanceId: string,
+    claim: { attempts: number; lockedAt: Date },
+    exhausted: boolean,
+    nextRunAt: Date,
+    error: string,
+  ): Promise<boolean>;
+  queueWebsitePublishJob(
+    instanceId: string,
+    patch: WebsitePatch,
+    expectedVersion: number,
+    maxAttempts: number,
+  ): Promise<Website>;
+  completeWebsitePublishJob(
+    jobId: string,
+    instanceId: string,
+    claim: { attempts: number; lockedAt: Date },
+  ): Promise<boolean>;
+  recordWebsitePublishFailure(
+    jobId: string,
+    instanceId: string,
+    claim: { attempts: number; lockedAt: Date },
+    exhausted: boolean,
+    nextRunAt: Date,
+    error: string,
+  ): Promise<boolean>;
+  findWebsiteById(id: string): Promise<Website | null>;
+  findWebsiteByInstanceId(instanceId: string): Promise<Website | null>;
+  findWebsiteBySlug(slug: string): Promise<Website | null>;
+  findWebsiteByCustomDomain(domain: string): Promise<Website | null>;
+  listWebsites(): Promise<Website[]>;
+  updateWebsite(id: string, patch: WebsitePatch, expectedVersion?: number): Promise<Website>;
+  queueWebsiteDomainJob(
+    instanceId: string,
+    patch: WebsitePatch,
+    maxAttempts: number,
+  ): Promise<ProvisioningJob>;
+  completeWebsiteDomainJob(
+    jobId: string,
+    instanceId: string,
+    claim: { attempts: number; lockedAt: Date },
+    removing: boolean,
+  ): Promise<boolean>;
+  recordWebsiteDomainFailure(
     jobId: string,
     instanceId: string,
     claim: { attempts: number; lockedAt: Date },

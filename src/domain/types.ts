@@ -1,3 +1,11 @@
+import type {
+  WebsiteDomainStatus,
+  WebsitePage,
+  WebsiteSiteStatus,
+  WebsiteStatus,
+  WebsiteTemplateId,
+} from '../websites/types.js';
+
 /**
  * Platform domain types.
  *
@@ -21,7 +29,16 @@ export type InstanceStatus = (typeof INSTANCE_STATUSES)[number];
 export const JOB_STATUSES = ['queued', 'running', 'succeeded', 'failed'] as const;
 export type JobStatus = (typeof JOB_STATUSES)[number];
 
-export type JobType = 'provision' | 'delete' | 'backup' | 'restore' | 'credentials' | 'domain';
+export type JobType =
+  | 'provision'
+  | 'delete'
+  | 'backup'
+  | 'restore'
+  | 'credentials'
+  | 'domain'
+  | 'website-domain'
+  | 'website-provision'
+  | 'website-publish';
 export type CustomDomainStatus = 'pending' | 'configuring' | 'active' | 'failed' | 'removing';
 
 export const USER_ROLES = ['user', 'admin'] as const;
@@ -56,6 +73,52 @@ export interface Instance {
   createdAt: Date;
   updatedAt: Date;
 }
+
+export interface Website {
+  id: string;
+  instanceId: string;
+  siteName: string;
+  hostname: string;
+  siteStatus: WebsiteSiteStatus;
+  siteError: string | null;
+  slug: string;
+  templateId: WebsiteTemplateId;
+  title: string;
+  tagline: string;
+  accentColor: string;
+  logoUrl: string;
+  status: WebsiteStatus;
+  pages: WebsitePage[];
+  customDomain: string | null;
+  customDomainVerificationToken: string | null;
+  customDomainStatus: WebsiteDomainStatus | null;
+  customDomainCreatedAt: Date | null;
+  customDomainVerifiedAt: Date | null;
+  customDomainError: string | null;
+  version: number;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export type WebsitePatch = Partial<
+  Pick<
+    Website,
+    | 'title'
+    | 'siteStatus'
+    | 'siteError'
+    | 'tagline'
+    | 'accentColor'
+    | 'logoUrl'
+    | 'status'
+    | 'pages'
+    | 'customDomain'
+    | 'customDomainVerificationToken'
+    | 'customDomainStatus'
+    | 'customDomainCreatedAt'
+    | 'customDomainVerifiedAt'
+    | 'customDomainError'
+  >
+>;
 
 export interface ProvisioningJob {
   id: string;

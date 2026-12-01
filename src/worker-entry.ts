@@ -4,7 +4,7 @@ import { getPrisma, disconnectPrisma } from './db/prisma.js';
 import { PrismaStore } from './domain/prismaStore.js';
 import { ExecFileRunner } from './provisioning/commands.js';
 import { BenchClient } from './provisioning/bench.js';
-import { waitForHealthy } from './provisioning/health.js';
+import { waitForHealthy, waitForWebsitePage } from './provisioning/health.js';
 import { ProvisioningWorker, type HealthWaiter } from './provisioning/worker.js';
 import { TraefikFileIngress } from './provisioning/domainIngress.js';
 import { consoleLogger } from './lib/logger.js';
@@ -31,12 +31,19 @@ async function main(): Promise<void> {
         intervalMs: config.HEALTHCHECK_INTERVAL_MS,
         baseUrl: config.HEALTHCHECK_BASE_URL,
       }),
+    waitForWebsitePage: (hostname, slug) =>
+      waitForWebsitePage(hostname, slug, {
+        timeoutMs: config.HEALTHCHECK_TIMEOUT_MS,
+        intervalMs: config.HEALTHCHECK_INTERVAL_MS,
+        baseUrl: config.HEALTHCHECK_BASE_URL,
+      }),
   };
 
   const domainIngress = config.CUSTOM_DOMAIN_INGRESS_MODE === 'traefik-file'
     ? new TraefikFileIngress({
         routesDir: config.CUSTOM_DOMAIN_ROUTES_DIR,
         upstreamUrl: config.CUSTOM_DOMAIN_UPSTREAM_URL,
+        websiteUpstreamUrl: config.WEBSITE_DOMAIN_UPSTREAM_URL,
         certResolver: config.CUSTOM_DOMAIN_CERT_RESOLVER,
         httpEntryPoint: config.CUSTOM_DOMAIN_HTTP_ENTRYPOINT,
         httpsEntryPoint: config.CUSTOM_DOMAIN_HTTPS_ENTRYPOINT,

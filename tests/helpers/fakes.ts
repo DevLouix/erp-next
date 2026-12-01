@@ -103,6 +103,16 @@ export class FakeBench implements ProvisioningBench {
     this.siteExists = true;
   }
 
+  async ensureWebsiteSite(siteName: string, hostname: string, adminPassword: string): Promise<void> {
+    this.calls.push({ op: 'ensure-website-site', args: [siteName, hostname, adminPassword] });
+    this.maybeFail('ensureWebsiteSite');
+  }
+
+  async publishWebsite(siteName: string, pages: Array<{ slug: string; html: string }>): Promise<void> {
+    this.calls.push({ op: 'publish-website', args: [siteName, pages.map((page) => page.slug)] });
+    this.maybeFail('publishWebsite');
+  }
+
   async setAdminPassword(siteName: string, password: string): Promise<void> {
     this.calls.push({ op: 'set-admin-password', args: [siteName, password] });
     this.maybeFail('setAdminPassword');
@@ -138,6 +148,10 @@ export class FakeBench implements ProvisioningBench {
     this.calls.push({ op: 'drop-site', args: [siteName] });
     this.maybeFail('dropSite');
     this.siteExists = false;
+  }
+
+  async dropSiteIfExists(siteName: string): Promise<void> {
+    await this.dropSite(siteName);
   }
 
   async backupSite(siteName: string): Promise<SiteBackupPart[]> {
@@ -183,6 +197,7 @@ export class FakeBench implements ProvisioningBench {
 export class FakeHealth implements HealthWaiter {
   attempts = 0;
   hosts: string[] = [];
+  websitePages: Array<{ hostname: string; slug: string }> = [];
   constructor(private readonly failTimes = 0) {}
 
   async waitForHealthy(hostname: string): Promise<void> {
@@ -190,14 +205,20 @@ export class FakeHealth implements HealthWaiter {
     this.hosts.push(hostname);
     if (this.attempts <= this.failTimes) throw new Error(`site ${hostname} not healthy yet`);
   }
+
+  async waitForWebsitePage(hostname: string, slug: string): Promise<void> {
+    this.websitePages.push({ hostname, slug });
+  }
 }
 
 export class FakeDomainIngress implements DomainIngress {
   calls: Array<{ op: 'configure' | 'remove'; domain: string }> = [];
+  surfaces: Array<'erp' | 'website'> = [];
   failOn: Set<'configure' | 'remove'> = new Set();
 
-  async configure(domain: string): Promise<void> {
+  async configure(domain: string, surface: 'erp' | 'website' = 'erp'): Promise<void> {
     this.calls.push({ op: 'configure', domain });
+    this.surfaces.push(surface);
     if (this.failOn.has('configure')) throw new Error('Traefik route configure failed');
   }
 

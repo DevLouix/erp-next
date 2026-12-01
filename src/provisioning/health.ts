@@ -94,3 +94,43 @@ export async function waitForHealthy(
     await sleep(options.intervalMs);
   }
 }
+
+export async function waitForWebsitePage(
+  hostname: string,
+  slug: string,
+  options: HealthCheckOptions,
+): Promise<void> {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const sleep = options.sleepImpl ?? defaultSleep;
+  const now = options.now ?? (() => Date.now());
+  const deadline = now() + options.timeoutMs;
+  const path = slug === 'home' ? '/' : `/${encodeURIComponent(slug)}`;
+  const url = new URL(path, options.baseUrl ?? `https://${hostname}`);
+  const expectedMarker = `data-website-page="${slug}"`;
+  let lastError = 'no response';
+
+  for (;;) {
+    try {
+      const requestTimeout = Math.max(1, Math.min(options.requestTimeoutMs ?? 10_000, deadline - now()));
+      const response = options.baseUrl
+        ? await requestInternalPing(url, hostname, requestTimeout)
+        : await fetchImpl(url.toString(), {
+            redirect: 'manual',
+            signal: AbortSignal.timeout(requestTimeout),
+          }).then(async (res) => ({ statusCode: res.status, body: await res.text() }));
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        if (response.body.includes(expectedMarker)) return;
+        lastError = 'published page marker was not found';
+      } else {
+        lastError = `HTTP ${response.statusCode}`;
+      }
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+    }
+
+    if (now() >= deadline) {
+      throw new Error(`Website page health check for ${hostname}/${slug} did not pass in time (${lastError})`);
+    }
+    await sleep(options.intervalMs);
+  }
+}

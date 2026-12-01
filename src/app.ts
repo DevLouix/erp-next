@@ -15,6 +15,8 @@ import { registerAuthRoutes } from './http/routes/authRoutes.js';
 import { registerInstanceRoutes } from './http/routes/instanceRoutes.js';
 import { registerAdminRoutes } from './http/routes/adminRoutes.js';
 import { registerWebRoutes } from './http/routes/webRoutes.js';
+import { registerWebsiteRoutes } from './http/routes/websiteRoutes.js';
+import { WebsiteService } from './websites/websiteService.js';
 
 export interface AppDeps {
   config: AppConfig;
@@ -30,6 +32,7 @@ export interface AppContext {
   adminService: AdminService;
   backupService: BackupService;
   siteBackupService: SiteBackupService;
+  websiteService: WebsiteService;
 }
 
 /**
@@ -52,6 +55,7 @@ export async function buildApp(deps: AppDeps): Promise<AppContext> {
   const adminService = new AdminService(store, instanceService, config);
   const backupService = new BackupService(store, config);
   const siteBackupService = new SiteBackupService(store, instanceService, config);
+  const websiteService = new WebsiteService(store, instanceService, config, deps.domainDns);
 
   registerAuthDecorators(app);
   registerOriginCheck(app, config);
@@ -69,6 +73,7 @@ export async function buildApp(deps: AppDeps): Promise<AppContext> {
     backupService,
     siteBackupService,
   });
+  registerWebsiteRoutes(app, websiteService);
 
-  return { app, authService, instanceService, adminService, backupService, siteBackupService };
+  return { app, authService, instanceService, adminService, backupService, siteBackupService, websiteService };
 }

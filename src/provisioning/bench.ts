@@ -1,7 +1,7 @@
 import { createReadStream } from 'node:fs';
 import { createWriteStream } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { chmod, copyFile, lstat, mkdir, readdir, rename, rm, stat } from 'node:fs/promises';
+import { chmod, copyFile, lstat, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -18,6 +18,21 @@ export interface BenchConfig {
   mariadbHost?: string;
   erpnextApp: string;
   backupPath?: string;
+}
+
+function parseWebsiteManifest(value: unknown): { files: string[]; pendingDelete: string[] } {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new Error('Website publish manifest is invalid');
+  }
+  const manifest = value as { files?: unknown; pendingDelete?: unknown };
+  const pendingDelete = manifest.pendingDelete ?? [];
+  const validFiles = (files: unknown): files is string[] =>
+    Array.isArray(files) &&
+    files.every((file) => typeof file === 'string' && /^(?:index|[a-z0-9]+(?:-[a-z0-9]+)*)\.html$/.test(file));
+  if (!validFiles(manifest.files) || !validFiles(pendingDelete)) {
+    throw new Error('Website publish manifest contains invalid file names');
+  }
+  return { files: manifest.files, pendingDelete };
 }
 
 /**
@@ -121,6 +136,114 @@ export class BenchClient {
     this.assertOk(result, `Configuring hostname for ${siteName}`);
   }
 
+  async ensureWebsiteSite(siteName: string, hostname: string, adminPassword: string): Promise<void> {
+    this.assertSafeSiteName(siteName);
+    const sitePath = join(this.config.benchPath, 'sites', siteName);
+    let siteExists = false;
+    try {
+      const metadata = await lstat(sitePath);
+      if (!metadata.isDirectory() || metadata.isSymbolicLink()) {
+        throw new Error(`Website site path is not a regular directory: ${siteName}`);
+      }
+      siteExists = true;
+    } catch (err) {
+      if (!(err instanceof Error && 'code' in err && err.code === 'ENOENT')) throw err;
+    }
+    if (siteExists) await this.listApps(siteName);
+    else await this.newSite(siteName, adminPassword);
+    await this.setHostname(siteName, hostname);
+  }
+
+  async publishWebsite(
+    siteName: string,
+    pages: Array<{ slug: string; html: string }>,
+  ): Promise<void> {
+    this.assertSafeSiteName(siteName);
+    const unique = new Set<string>();
+    for (const page of pages) {
+      if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(page.slug) || unique.has(page.slug)) {
+        throw new Error('Website publish contains an invalid or duplicate page URL');
+      }
+      unique.add(page.slug);
+      if (!page.html.includes(`data-website-page="${page.slug}"`)) {
+        throw new Error(`Website HTML did not contain the expected page marker for ${page.slug}`);
+      }
+    }
+
+    const sitePath = join(this.config.benchPath, 'sites', siteName);
+    const siteDirectory = await lstat(sitePath);
+    if (!siteDirectory.isDirectory() || siteDirectory.isSymbolicLink()) {
+      throw new Error(`Website site path is not a regular directory: ${siteName}`);
+    }
+    const wwwPath = join(this.config.benchPath, 'sites', siteName, 'www');
+    await mkdir(wwwPath, { recursive: true, mode: 0o755 });
+    const directory = await lstat(wwwPath);
+    if (!directory.isDirectory() || directory.isSymbolicLink()) {
+      throw new Error(`Website publish directory is not a regular directory: ${siteName}`);
+    }
+    const manifestPath = join(wwwPath, '.platform-pages.json');
+    const previous = await this.readWebsiteManifest(manifestPath);
+    const pageFiles = pages.map((page) => ({
+      name: page.slug === 'home' ? 'index.html' : `${page.slug}.html`,
+      html: page.html,
+    }));
+    if (!pageFiles.some((page) => page.name === 'index.html')) {
+      pageFiles.push({
+        name: 'index.html',
+        html: '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="robots" content="noindex"><title>Website unavailable</title></head><body><main><h1>This website is not published</h1></main></body></html>',
+      });
+    }
+    const currentFiles = pageFiles.map((page) => page.name);
+    const pendingDelete = [...new Set([
+      ...previous.pendingDelete,
+      ...previous.files.filter((file) => !currentFiles.includes(file)),
+    ])];
+
+    for (const page of pageFiles) {
+      await this.atomicWrite(join(wwwPath, page.name), page.html);
+    }
+    await this.atomicWrite(
+      manifestPath,
+      JSON.stringify({ files: currentFiles, pendingDelete }),
+    );
+    for (const filename of pendingDelete) {
+      await rm(join(wwwPath, filename), { force: true });
+    }
+    await this.atomicWrite(manifestPath, JSON.stringify({ files: currentFiles, pendingDelete: [] }));
+  }
+
+  private assertSafeSiteName(siteName: string): void {
+    if (!/^[a-z0-9][a-z0-9.-]*$/.test(siteName) || siteName.includes('..')) {
+      throw new Error('Invalid Frappe site name');
+    }
+  }
+
+  private async readWebsiteManifest(path: string): Promise<{ files: string[]; pendingDelete: string[] }> {
+    try {
+      const metadata = await lstat(path);
+      if (!metadata.isFile() || metadata.isSymbolicLink()) {
+        throw new Error('Website publish manifest is not a regular file');
+      }
+      const parsed = JSON.parse(await readFile(path, 'utf8')) as unknown;
+      return parseWebsiteManifest(parsed);
+    } catch (err) {
+      if (err instanceof Error && 'code' in err && err.code === 'ENOENT') {
+        return { files: [], pendingDelete: [] };
+      }
+      throw err;
+    }
+  }
+
+  private async atomicWrite(path: string, contents: string): Promise<void> {
+    const temporary = `${path}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(temporary, contents, { encoding: 'utf8', mode: 0o644, flag: 'wx' });
+      await rename(temporary, path);
+    } finally {
+      await rm(temporary, { force: true });
+    }
+  }
+
   /** Add a verified custom hostname using Bench's supported alias command. */
   async addDomain(siteName: string, domain: string): Promise<void> {
     const result = await this.bench(['setup', 'add-domain', domain, '--site', siteName]);
@@ -141,6 +264,7 @@ export class BenchClient {
 
   /** Best-effort teardown of a partially provisioned site. */
   async dropSite(siteName: string): Promise<CommandResult> {
+    this.assertSafeSiteName(siteName);
     const result = await this.bench([
       'drop-site',
       siteName,
@@ -151,6 +275,20 @@ export class BenchClient {
     ]);
     this.assertOk(result, `Deleting site ${siteName}`);
     return result;
+  }
+
+  async dropSiteIfExists(siteName: string): Promise<void> {
+    this.assertSafeSiteName(siteName);
+    try {
+      const metadata = await lstat(join(this.config.benchPath, 'sites', siteName));
+      if (!metadata.isDirectory() || metadata.isSymbolicLink()) {
+        throw new Error(`Frappe site path is not a regular directory: ${siteName}`);
+      }
+    } catch (err) {
+      if (err instanceof Error && 'code' in err && err.code === 'ENOENT') return;
+      throw err;
+    }
+    await this.dropSite(siteName);
   }
 
   /** Create a complete Bench backup and copy it outside the tenant site directory. */

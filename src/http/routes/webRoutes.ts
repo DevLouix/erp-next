@@ -535,6 +535,7 @@ export function registerWebRoutes(
     const siteBackups = await siteBackupService.listFor(user, instance.id);
     const hasLoginCredentials = await instanceService.hasLoginCredentials(instance.id);
     const ready = instance.status === 'ready';
+    const website = ready ? await store.findWebsiteByInstanceId(instance.id) : null;
     const failed = instance.status === 'failed';
     const retryAvailable =
       failed && latestJob?.type === 'provision' && latestJob.status === 'failed';
@@ -548,7 +549,7 @@ export function registerWebRoutes(
       ? `<div class="card error" role="alert">${escapeHtml(pageQuery.error)}</div>`
       : '';
     const availableTabIds = ready
-      ? ['overview', 'domains', 'access', 'backups', 'settings']
+      ? ['overview', 'domains', 'website', 'access', 'backups', 'settings']
       : ['overview', 'settings'];
     const requestedTab = pageQuery.tab ?? 'overview';
     const activeTab = availableTabIds.includes(requestedTab) ? requestedTab : 'overview';
@@ -716,8 +717,8 @@ export function registerWebRoutes(
       canDelete
         ? `<section class="card danger-zone">
       <h3>Delete workspace</h3>
-      <p class="err-text">This permanently removes the ERPNext site, database, and uploaded files. Download a full-site backup first.</p>
-      <form class="row" method="post" action="/dashboard/instances/${encodeURIComponent(instance.id)}/delete?tab=settings" data-confirm="This permanently deletes all ERPNext data for ${escapeHtml(instance.hostname)}. Continue?" data-confirm-label="Delete permanently">
+      <p class="err-text">This permanently removes the ERPNext site, database, uploaded files, and linked public website with its separate Frappe site and website domain. Download full-site backups first.</p>
+      <form class="row" method="post" action="/dashboard/instances/${encodeURIComponent(instance.id)}/delete?tab=settings" data-confirm="This permanently deletes all ERPNext data and the linked public website for ${escapeHtml(instance.hostname)}, including its website domain. Continue?" data-confirm-label="Delete permanently">
         <div>
           <label for="confirmSiteName">Type ${escapeHtml(instance.hostname)} to confirm</label>
           <input id="confirmSiteName" type="text" name="confirmSiteName" autocomplete="off" required>
@@ -727,11 +728,29 @@ export function registerWebRoutes(
     </section>`
         : ''
     }`;
+    const websitePanel = website
+      ? `<section class="card">
+          <div class="workspace-section-heading">
+            <div><h3>Public website</h3><p class="muted">A separate Frappe site for your public pages and website domain.</p></div>
+            <span class="badge ${website.siteStatus === 'ready' ? 'ready' : website.siteStatus === 'failed' ? 'failed' : 'pending'}">${escapeHtml(website.siteStatus)}</span>
+          </div>
+          ${website.siteError ? `<p class="err-text">${escapeHtml(website.siteError)}</p>` : ''}
+          ${website.siteStatus === 'ready' && website.status === 'published'
+            ? `<p><a class="primary" href="https://${escapeHtml(website.customDomainStatus === 'active' ? website.customDomain! : website.hostname)}" target="_blank" rel="noopener noreferrer">Open public website</a></p>`
+            : '<p class="muted">Choose a template, edit pages, and publish independently from your ERP workspace.</p>'}
+          <a class="manage-link" href="/dashboard/instances/${encodeURIComponent(instance.id)}/website">${website.siteStatus === 'failed' ? 'Manage or retry website' : 'Manage website'}</a>
+        </section>`
+      : `<section class="card">
+          <h3>Build a public website</h3>
+          <p class="muted">Create a polished, separately hosted public presence with editable templates, pages, and a dedicated domain. It does not expose your ERP workspace.</p>
+          <a class="action" href="/dashboard/instances/${encodeURIComponent(instance.id)}/website">Choose a website template</a>
+        </section>`;
     const tabs: WorkspaceTab[] = [
       { id: 'overview', label: 'Overview', content: overviewPanel },
       ...(ready
         ? [
             { id: 'domains', label: 'Domains', content: customDomain },
+            { id: 'website', label: 'Website', content: websitePanel },
             { id: 'access', label: 'Access', content: credentialsPanel },
             { id: 'backups', label: 'Backups', content: backupPanel },
           ]
@@ -742,6 +761,8 @@ export function registerWebRoutes(
       ? refreshActiveWorkspaceTab('overview', 5000)
       : activeTab === 'domains' && ['configuring', 'removing'].includes(instance.customDomainStatus ?? '')
         ? refreshActiveWorkspaceTab('domains', 4000)
+        : activeTab === 'website' && website && ['queued', 'provisioning', 'publishing'].includes(website.siteStatus)
+          ? refreshActiveWorkspaceTab('website', 4000)
         : activeTab === 'access' && credentialChangePending
           ? refreshActiveWorkspaceTab('access', 3000)
           : activeTab === 'backups' && backupPending

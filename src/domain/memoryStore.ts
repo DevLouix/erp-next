@@ -20,6 +20,8 @@ import type {
   Session,
   User,
   UserRole,
+  Website,
+  WebsitePatch,
 } from './types.js';
 import type { Store } from './store.js';
 import { DuplicateError, ValidationError } from './errors.js';
@@ -50,6 +52,7 @@ interface InstancePatch {
 export class MemoryStore implements Store {
   private users = new Map<string, User>();
   private instances = new Map<string, Instance>();
+  private websites = new Map<string, Website>();
   private instanceCredentials = new Map<string, EncryptedInstanceCredentials>();
   private jobs = new Map<string, ProvisioningJob>();
   private siteBackups = new Map<string, SiteBackup>();
@@ -419,6 +422,363 @@ export class MemoryStore implements Store {
     return true;
   }
 
+  async createWebsite(
+    input: Pick<Website, 'instanceId' | 'siteName' | 'hostname' | 'slug' | 'templateId' | 'title' | 'pages'>,
+    maxAttempts: number,
+  ): Promise<Website> {
+    if (!this.instances.has(input.instanceId)) throw new Error(`Instance not found: ${input.instanceId}`);
+    for (const website of this.websites.values()) {
+      if (website.instanceId === input.instanceId) throw new DuplicateError('website_instance', input.instanceId);
+      if (website.slug === input.slug) throw new DuplicateError('website_slug', input.slug);
+      if (website.siteName === input.siteName) throw new DuplicateError('website_site_name', input.siteName);
+      if (website.hostname === input.hostname) throw new DuplicateError('website_hostname', input.hostname);
+    }
+    const now = new Date();
+    const website: Website = {
+      id: this.nextId('site'),
+      ...input,
+      siteStatus: 'queued',
+      siteError: null,
+      tagline: '',
+      accentColor: '#46685f',
+      logoUrl: '',
+      status: 'draft',
+      customDomain: null,
+      customDomainVerificationToken: null,
+      customDomainStatus: null,
+      customDomainCreatedAt: null,
+      customDomainVerifiedAt: null,
+      customDomainError: null,
+      version: 1,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.websites.set(website.id, website);
+    await this.createJob({ instanceId: input.instanceId, maxAttempts, type: 'website-provision' });
+    return website;
+  }
+
+  async queueWebsiteProvisioningJob(instanceId: string, maxAttempts: number): Promise<ProvisioningJob> {
+    const website = await this.findWebsiteByInstanceId(instanceId);
+    if (!website || !['failed', 'queued'].includes(website.siteStatus)) {
+      throw new ValidationError('This website cannot be provisioned in its current state');
+    }
+    const latest = await this.findLatestJobForInstance(instanceId);
+    if (latest && ['queued', 'running'].includes(latest.status)) {
+      throw new DuplicateError('active_job_for_instance', instanceId);
+    }
+    const job = latest
+      ? await this.patchJob(latest.id, {
+          type: 'website-provision',
+          status: 'queued',
+          attempts: 0,
+          maxAttempts,
+          nextRunAt: new Date(),
+          lockedAt: null,
+          cleanupBeforeRun: website.siteStatus === 'failed',
+          lastError: null,
+          siteBackupId: null,
+          rollbackSiteBackupId: null,
+        })
+      : await this.createJob({ instanceId, maxAttempts, type: 'website-provision' });
+    await this.updateWebsite(website.id, { siteStatus: 'provisioning', siteError: null });
+    return job;
+  }
+
+  async completeWebsiteProvisioningJob(
+    jobId: string,
+    instanceId: string,
+    claim: { attempts: number; lockedAt: Date },
+  ): Promise<boolean> {
+    const job = this.jobs.get(jobId);
+    const website = await this.findWebsiteByInstanceId(instanceId);
+    if (
+      !job || job.type !== 'website-provision' || job.status !== 'running' || !website ||
+      job.attempts !== claim.attempts || job.lockedAt?.getTime() !== claim.lockedAt.getTime()
+    ) return false;
+    this.jobs.set(jobId, { ...job, status: 'succeeded', lockedAt: null, lastError: null, updatedAt: new Date() });
+    await this.updateWebsite(website.id, { siteStatus: 'ready', siteError: null });
+    return true;
+  }
+
+  async recordWebsiteProvisioningFailure(
+    jobId: string,
+    instanceId: string,
+    claim: { attempts: number; lockedAt: Date },
+    exhausted: boolean,
+    nextRunAt: Date,
+    error: string,
+  ): Promise<boolean> {
+    const job = this.jobs.get(jobId);
+    const website = await this.findWebsiteByInstanceId(instanceId);
+    if (
+      !job || job.type !== 'website-provision' || job.status !== 'running' || !website ||
+      job.attempts !== claim.attempts || job.lockedAt?.getTime() !== claim.lockedAt.getTime()
+    ) return false;
+    this.jobs.set(jobId, {
+      ...job,
+      status: exhausted ? 'failed' : 'queued',
+      lockedAt: null,
+      nextRunAt: exhausted ? job.nextRunAt : nextRunAt,
+      lastError: error,
+      updatedAt: new Date(),
+    });
+    await this.updateWebsite(website.id, {
+      siteStatus: exhausted ? 'failed' : 'provisioning',
+      siteError: error,
+    });
+    return true;
+  }
+
+  async queueWebsitePublishJob(
+    instanceId: string,
+    patch: WebsitePatch,
+    expectedVersion: number,
+    maxAttempts: number,
+  ): Promise<Website> {
+    const website = await this.findWebsiteByInstanceId(instanceId);
+    const instance = this.instances.get(instanceId);
+    if (!website || !instance || instance.status !== 'ready' || website.siteStatus !== 'ready') {
+      throw new ValidationError('The linked website site must be ready before publishing');
+    }
+    if (website.version !== expectedVersion) {
+      throw new ValidationError('This website changed in another session. Reload and try again.');
+    }
+    const latest = await this.findLatestJobForInstance(instanceId);
+    if (latest && ['queued', 'running'].includes(latest.status)) {
+      throw new DuplicateError('active_job_for_instance', instanceId);
+    }
+    const updated = await this.updateWebsite(
+      website.id,
+      { ...patch, siteStatus: 'publishing', siteError: null },
+      expectedVersion,
+    );
+    if (latest) {
+      await this.patchJob(latest.id, {
+        type: 'website-publish',
+        status: 'queued',
+        attempts: 0,
+        maxAttempts,
+        nextRunAt: new Date(),
+        lockedAt: null,
+        cleanupBeforeRun: false,
+        lastError: null,
+        siteBackupId: null,
+        rollbackSiteBackupId: null,
+      });
+    } else {
+      await this.createJob({ instanceId, maxAttempts, type: 'website-publish' });
+    }
+    return updated;
+  }
+
+  async completeWebsitePublishJob(
+    jobId: string,
+    instanceId: string,
+    claim: { attempts: number; lockedAt: Date },
+  ): Promise<boolean> {
+    const job = this.jobs.get(jobId);
+    const website = await this.findWebsiteByInstanceId(instanceId);
+    if (
+      !job || job.type !== 'website-publish' || job.status !== 'running' || !website ||
+      job.attempts !== claim.attempts || job.lockedAt?.getTime() !== claim.lockedAt.getTime()
+    ) return false;
+    this.jobs.set(jobId, { ...job, status: 'succeeded', lockedAt: null, lastError: null, updatedAt: new Date() });
+    await this.updateWebsite(website.id, { siteStatus: 'ready', siteError: null });
+    return true;
+  }
+
+  async recordWebsitePublishFailure(
+    jobId: string,
+    instanceId: string,
+    claim: { attempts: number; lockedAt: Date },
+    exhausted: boolean,
+    nextRunAt: Date,
+    error: string,
+  ): Promise<boolean> {
+    const job = this.jobs.get(jobId);
+    const website = await this.findWebsiteByInstanceId(instanceId);
+    if (
+      !job || job.type !== 'website-publish' || job.status !== 'running' || !website ||
+      job.attempts !== claim.attempts || job.lockedAt?.getTime() !== claim.lockedAt.getTime()
+    ) return false;
+    this.jobs.set(jobId, {
+      ...job,
+      status: exhausted ? 'failed' : 'queued',
+      lockedAt: null,
+      nextRunAt: exhausted ? job.nextRunAt : nextRunAt,
+      lastError: error,
+      updatedAt: new Date(),
+    });
+    await this.updateWebsite(website.id, {
+      siteStatus: exhausted ? 'ready' : 'publishing',
+      siteError: error,
+    });
+    return true;
+  }
+
+  async findWebsiteById(id: string): Promise<Website | null> {
+    return this.websites.get(id) ?? null;
+  }
+
+  async findWebsiteByInstanceId(instanceId: string): Promise<Website | null> {
+    for (const website of this.websites.values()) {
+      if (website.instanceId === instanceId) return website;
+    }
+    return null;
+  }
+
+  async findWebsiteBySlug(slug: string): Promise<Website | null> {
+    for (const website of this.websites.values()) {
+      if (website.slug === slug) return website;
+    }
+    return null;
+  }
+
+  async findWebsiteByCustomDomain(domain: string): Promise<Website | null> {
+    for (const website of this.websites.values()) {
+      if (website.customDomain === domain) return website;
+    }
+    return null;
+  }
+
+  async listWebsites(): Promise<Website[]> {
+    return [...this.websites.values()].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+  }
+
+  async updateWebsite(
+    id: string,
+    patch: WebsitePatch,
+    expectedVersion?: number,
+  ): Promise<Website> {
+    const website = this.websites.get(id);
+    if (!website) throw new Error(`Website not found: ${id}`);
+    if (expectedVersion !== undefined && website.version !== expectedVersion) {
+      throw new ValidationError('This website changed in another session. Reload and try again.');
+    }
+    if (patch.customDomain) {
+      const conflictingWebsite = await this.findWebsiteByCustomDomain(patch.customDomain);
+      const conflictingInstance =
+        await this.findInstanceByHostname(patch.customDomain) ??
+        await this.findInstanceByCustomDomain(patch.customDomain);
+      if (conflictingWebsite && conflictingWebsite.id !== id || conflictingInstance) {
+        throw new DuplicateError('custom_domain', patch.customDomain);
+      }
+    }
+    const updated: Website = {
+      ...website,
+      ...patch,
+      version: website.version + 1,
+      updatedAt: new Date(),
+    };
+    this.websites.set(id, updated);
+    return updated;
+  }
+
+  async queueWebsiteDomainJob(
+    instanceId: string,
+    patch: WebsitePatch,
+    maxAttempts: number,
+  ): Promise<ProvisioningJob> {
+    const instance = this.instances.get(instanceId);
+    const website = await this.findWebsiteByInstanceId(instanceId);
+    if (
+      !instance ||
+      instance.status !== 'ready' ||
+      !website ||
+      website.siteStatus !== 'ready' ||
+      website.status !== 'published' ||
+      !website.pages.some((page) => page.slug === 'home' && page.status === 'published')
+    ) {
+      throw new ValidationError('A website domain requires a ready site with a published homepage');
+    }
+    const latest = await this.findLatestJobForInstance(instanceId);
+    if (latest && ['queued', 'running'].includes(latest.status)) {
+      throw new DuplicateError('active_job_for_instance', instanceId);
+    }
+    const job = latest
+      ? await this.patchJob(latest.id, {
+          type: 'website-domain',
+          status: 'queued',
+          attempts: 0,
+          maxAttempts,
+          nextRunAt: new Date(),
+          lockedAt: null,
+          cleanupBeforeRun: false,
+          lastError: null,
+          siteBackupId: null,
+          rollbackSiteBackupId: null,
+        })
+      : await this.createJob({ instanceId, maxAttempts, type: 'website-domain' });
+    await this.updateWebsite(website.id, patch);
+    return job;
+  }
+
+  async completeWebsiteDomainJob(
+    jobId: string,
+    instanceId: string,
+    claim: { attempts: number; lockedAt: Date },
+    removing: boolean,
+  ): Promise<boolean> {
+    const job = this.jobs.get(jobId);
+    const website = await this.findWebsiteByInstanceId(instanceId);
+    if (
+      !job || job.type !== 'website-domain' || job.status !== 'running' || !website ||
+      job.attempts !== claim.attempts || job.lockedAt?.getTime() !== claim.lockedAt.getTime()
+    ) return false;
+    const now = new Date();
+    this.jobs.set(jobId, { ...job, status: 'succeeded', lockedAt: null, lastError: null, updatedAt: now });
+    if (removing) {
+      await this.updateWebsite(website.id, {
+        customDomain: null,
+        customDomainVerificationToken: null,
+        customDomainStatus: null,
+        customDomainCreatedAt: null,
+        customDomainVerifiedAt: null,
+        customDomainError: null,
+      });
+    } else {
+      await this.updateWebsite(website.id, {
+        customDomainStatus: 'active',
+        customDomainError: null,
+        customDomainVerifiedAt: website.customDomainVerifiedAt ?? now,
+      });
+    }
+    return true;
+  }
+
+  async recordWebsiteDomainFailure(
+    jobId: string,
+    instanceId: string,
+    claim: { attempts: number; lockedAt: Date },
+    exhausted: boolean,
+    nextRunAt: Date,
+    error: string,
+  ): Promise<boolean> {
+    const job = this.jobs.get(jobId);
+    const website = await this.findWebsiteByInstanceId(instanceId);
+    if (
+      !job || job.type !== 'website-domain' || job.status !== 'running' || !website ||
+      job.attempts !== claim.attempts || job.lockedAt?.getTime() !== claim.lockedAt.getTime()
+    ) return false;
+    const now = new Date();
+    this.jobs.set(jobId, {
+      ...job,
+      status: exhausted ? 'failed' : 'queued',
+      lockedAt: null,
+      nextRunAt: exhausted ? job.nextRunAt : nextRunAt,
+      lastError: error,
+      updatedAt: now,
+    });
+    if (exhausted) {
+      await this.updateWebsite(website.id, {
+        customDomainStatus: 'failed',
+        customDomainError: error,
+      });
+    }
+    return true;
+  }
+
   async queueInstanceDeletion(instanceId: string, maxAttempts: number): Promise<ProvisioningJob> {
     const instance = this.instances.get(instanceId);
     if (!instance) throw new Error(`Instance not found: ${instanceId}`);
@@ -492,6 +852,8 @@ export class MemoryStore implements Store {
 
   async deleteInstance(id: string): Promise<void> {
     this.instances.delete(id);
+    const website = await this.findWebsiteByInstanceId(id);
+    if (website) this.websites.delete(website.id);
     this.instanceCredentials.delete(id);
     for (const [jobId, job] of this.jobs) {
       if (job.instanceId === id) this.jobs.delete(jobId);

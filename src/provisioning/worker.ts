@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import type { AppConfig } from '../config.js';
 import type { Store } from '../domain/store.js';
 import type { Instance, ProvisioningJob, SiteBackupPart } from '../domain/types.js';
@@ -6,10 +7,13 @@ import { consoleLogger } from '../lib/logger.js';
 import { redact } from './commands.js';
 import { decryptCredential } from '../admin/credentialEncryption.js';
 import type { DomainIngress } from './domainIngress.js';
+import { renderWebsitePage } from '../websites/renderer.js';
 
 /** The Bench operations the worker needs. `BenchClient` implements this. */
 export interface ProvisioningBench {
   newSite(siteName: string, adminPassword?: string): Promise<unknown>;
+  ensureWebsiteSite(siteName: string, hostname: string, adminPassword: string): Promise<void>;
+  publishWebsite(siteName: string, pages: Array<{ slug: string; html: string }>): Promise<void>;
   setAdminPassword(siteName: string, password: string): Promise<void>;
   ensureAppInstalled(siteName: string, app: string): Promise<void>;
   setHostname(siteName: string, hostname: string): Promise<void>;
@@ -17,6 +21,7 @@ export interface ProvisioningBench {
   removeDomain(siteName: string, domain: string): Promise<void>;
   configureRouting(): Promise<void>;
   dropSite(siteName: string): Promise<unknown>;
+  dropSiteIfExists(siteName: string): Promise<void>;
   backupSite(siteName: string): Promise<SiteBackupPart[]>;
   restoreSite(
     siteName: string,
@@ -46,6 +51,7 @@ export function computeBackoffMs(attempt: number): number {
 
 export interface HealthWaiter {
   waitForHealthy(hostname: string): Promise<void>;
+  waitForWebsitePage(hostname: string, slug: string): Promise<void>;
 }
 
 export interface WorkerDeps {
@@ -152,6 +158,9 @@ export class ProvisioningWorker {
     if (job.type === 'restore') return this.processSiteRestoreJob(job, instance);
     if (job.type === 'credentials') return this.processCredentialJob(job, instance);
     if (job.type === 'domain') return this.processCustomDomainJob(job, instance);
+    if (job.type === 'website-domain') return this.processWebsiteDomainJob(job, instance);
+    if (job.type === 'website-provision') return this.processWebsiteProvisionJob(job, instance);
+    if (job.type === 'website-publish') return this.processWebsitePublishJob(job, instance);
 
     if (instance.status === 'ready') {
       await this.deps.store.completeJob(job.id);
@@ -324,6 +333,215 @@ export class ProvisioningWorker {
       );
       if (!recorded) return 'skipped';
       return exhausted ? 'failed' : 'retry';
+    }
+  }
+
+  private async processWebsiteDomainJob(
+    job: ProvisioningJob,
+    instance: Instance,
+  ): Promise<JobOutcome> {
+    if (!job.lockedAt || !(await this.isJobRunning(job))) return 'skipped';
+    const website = await this.deps.store.findWebsiteByInstanceId(instance.id);
+    const domain = website?.customDomain;
+    const isRemoval = website?.customDomainStatus === 'removing';
+    const log = {
+      jobId: job.id,
+      instanceId: instance.id,
+      hostname: instance.hostname,
+      domain,
+      attempt: job.attempts,
+    };
+    try {
+      if (!this.deps.domainIngress) {
+        throw new Error('Website custom-domain ingress is not configured');
+      }
+      if (
+        !website ||
+        !domain ||
+        website.siteStatus !== 'ready' ||
+        (!isRemoval && website.customDomainStatus !== 'configuring')
+      ) {
+        throw new Error('Website domain operation is missing its pending domain');
+      }
+      if (isRemoval) {
+        await this.deps.domainIngress.remove(domain);
+        const website = await this.deps.store.findWebsiteByInstanceId(instance.id);
+        if (!website) throw new Error('Website no longer exists');
+        await this.deps.bench.removeDomain(website.siteName, domain);
+      } else {
+        const website = await this.deps.store.findWebsiteByInstanceId(instance.id);
+        if (!website) throw new Error('Website no longer exists');
+        await this.deps.bench.addDomain(website.siteName, domain);
+        await this.deps.domainIngress.configure(domain, 'website');
+        if (!(await this.isJobRunning(job))) return 'skipped';
+        await this.deps.health.waitForHealthy(domain);
+        await this.deps.health.waitForWebsitePage(domain, 'home');
+      }
+      if (!(await this.isJobRunning(job))) return 'skipped';
+      if (isRemoval) {
+        const website = await this.deps.store.findWebsiteByInstanceId(instance.id);
+        if (!website) throw new Error('Website no longer exists');
+        await this.deps.health.waitForHealthy(website.hostname);
+      }
+      const completed = await this.deps.store.completeWebsiteDomainJob(
+        job.id,
+        instance.id,
+        { attempts: job.attempts, lockedAt: job.lockedAt },
+        isRemoval,
+      );
+      if (!completed) return 'skipped';
+      await this.deps.store.recordAudit({
+        actorUserId: null,
+        action: isRemoval ? 'website.custom_domain_removed' : 'website.custom_domain_configured',
+        targetType: 'website',
+        targetId: website.id,
+        metadata: { domain },
+      });
+      this.logger.info(log, isRemoval ? 'website domain removed' : 'website domain configured');
+      return 'ready';
+    } catch (err) {
+      if (!(await this.isJobRunning(job))) return 'skipped';
+      const message = this.sanitizeError(err);
+      const exhausted = job.attempts >= job.maxAttempts;
+      this.logger.error({ ...log, error: message }, 'website domain operation failed');
+      const recorded = await this.deps.store.recordWebsiteDomainFailure(
+        job.id,
+        instance.id,
+        { attempts: job.attempts, lockedAt: job.lockedAt },
+        exhausted,
+        new Date(this.now().getTime() + computeBackoffMs(job.attempts)),
+        message,
+      );
+      if (!recorded) return 'skipped';
+      return exhausted ? 'failed' : 'retry';
+    }
+  }
+
+  private async processWebsiteProvisionJob(
+    job: ProvisioningJob,
+    instance: Instance,
+  ): Promise<JobOutcome> {
+    if (!job.lockedAt || !(await this.isJobRunning(job))) return 'skipped';
+    const website = await this.deps.store.findWebsiteByInstanceId(instance.id);
+    if (!website) {
+      await this.deps.store.failJob(job.id, 'Website no longer exists');
+      return 'failed';
+    }
+    const log = {
+      jobId: job.id,
+      instanceId: instance.id,
+      hostname: website.hostname,
+      attempt: job.attempts,
+    };
+    try {
+      if (job.attempts > 1 || job.cleanupBeforeRun) {
+        await this.deps.bench.dropSiteIfExists(website.siteName);
+      }
+      await this.deps.bench.ensureWebsiteSite(
+        website.siteName,
+        website.hostname,
+        randomBytes(32).toString('base64url'),
+      );
+      await this.deps.bench.publishWebsite(website.siteName, []);
+      if (!(await this.isJobRunning(job))) return 'skipped';
+      await this.deps.health.waitForHealthy(website.hostname);
+      if (!(await this.isJobRunning(job))) return 'skipped';
+      const completed = await this.deps.store.completeWebsiteProvisioningJob(
+        job.id,
+        instance.id,
+        { attempts: job.attempts, lockedAt: job.lockedAt },
+      );
+      if (!completed) return 'skipped';
+      await this.deps.store.recordAudit({
+        actorUserId: null,
+        action: 'website.site_ready',
+        targetType: 'website',
+        targetId: website.id,
+        metadata: { hostname: website.hostname },
+      });
+      this.logger.info(log, 'dedicated website site ready');
+      return 'ready';
+    } catch (err) {
+      if (!(await this.isJobRunning(job))) return 'skipped';
+      const message = this.sanitizeError(err);
+      const exhausted = job.attempts >= job.maxAttempts;
+      this.logger.error({ ...log, error: message }, 'dedicated website site provisioning failed');
+      const recorded = await this.deps.store.recordWebsiteProvisioningFailure(
+        job.id,
+        instance.id,
+        { attempts: job.attempts, lockedAt: job.lockedAt },
+        exhausted,
+        new Date(this.now().getTime() + computeBackoffMs(job.attempts)),
+        message,
+      );
+      return recorded ? exhausted ? 'failed' : 'retry' : 'skipped';
+    }
+  }
+
+  private async processWebsitePublishJob(
+    job: ProvisioningJob,
+    instance: Instance,
+  ): Promise<JobOutcome> {
+    if (!job.lockedAt || !(await this.isJobRunning(job))) return 'skipped';
+    const website = await this.deps.store.findWebsiteByInstanceId(instance.id);
+    if (!website) {
+      await this.deps.store.failJob(job.id, 'Website no longer exists');
+      return 'failed';
+    }
+    const log = {
+      jobId: job.id,
+      instanceId: instance.id,
+      hostname: website.hostname,
+      attempt: job.attempts,
+    };
+    try {
+      const publishedPages = website.pages
+        .filter((page) => page.status === 'published' && page.publishedBlocks)
+        .map((page) => ({
+          slug: page.slug,
+          html: renderWebsitePage(
+            website,
+            page,
+            website.customDomainStatus === 'active' && website.customDomain
+              ? website.customDomain
+              : website.hostname,
+          ),
+        }));
+      await this.deps.bench.publishWebsite(website.siteName, publishedPages);
+      if (!(await this.isJobRunning(job))) return 'skipped';
+      for (const page of publishedPages) {
+        await this.deps.health.waitForWebsitePage(website.hostname, page.slug);
+        if (!(await this.isJobRunning(job))) return 'skipped';
+      }
+      const completed = await this.deps.store.completeWebsitePublishJob(
+        job.id,
+        instance.id,
+        { attempts: job.attempts, lockedAt: job.lockedAt },
+      );
+      if (!completed) return 'skipped';
+      await this.deps.store.recordAudit({
+        actorUserId: null,
+        action: 'website.publish_completed',
+        targetType: 'website',
+        targetId: website.id,
+        metadata: { pageCount: publishedPages.length },
+      });
+      this.logger.info({ ...log, pageCount: publishedPages.length }, 'website pages published to Frappe');
+      return 'ready';
+    } catch (err) {
+      if (!(await this.isJobRunning(job))) return 'skipped';
+      const message = this.sanitizeError(err);
+      const exhausted = job.attempts >= job.maxAttempts;
+      this.logger.error({ ...log, error: message }, 'website publishing failed');
+      const recorded = await this.deps.store.recordWebsitePublishFailure(
+        job.id,
+        instance.id,
+        { attempts: job.attempts, lockedAt: job.lockedAt },
+        exhausted,
+        new Date(this.now().getTime() + computeBackoffMs(job.attempts)),
+        message,
+      );
+      return recorded ? exhausted ? 'failed' : 'retry' : 'skipped';
     }
   }
 
@@ -629,7 +847,19 @@ export class ProvisioningWorker {
         });
         throw err;
       }
-      await this.deps.bench.dropSite(instance.siteName);
+      const website = await this.deps.store.findWebsiteByInstanceId(instance.id);
+      if (website) {
+        if (website.customDomain) {
+          await this.deps.domainIngress?.remove(website.customDomain);
+          await this.deps.bench.removeDomain(website.siteName, website.customDomain);
+        }
+        await this.deps.bench.dropSiteIfExists(website.siteName);
+      }
+      if (instance.customDomain) {
+        await this.deps.domainIngress?.remove(instance.customDomain);
+        await this.deps.bench.removeDomain(instance.siteName, instance.customDomain);
+      }
+      await this.deps.bench.dropSiteIfExists(instance.siteName);
       await this.deps.store.deleteInstance(instance.id);
       try {
         await this.deps.store.recordAudit({

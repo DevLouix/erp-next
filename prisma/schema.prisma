@@ -51,6 +51,7 @@ model Instance {
 
   owner User              @relation(fields: [ownerUserId], references: [id], onDelete: Cascade)
   jobs  ProvisioningJob[]
+  website Website?
 
   @@unique([ownerUserId, idempotencyKey], name: "owner_idempotency_key")
   @@index([ownerUserId])
@@ -78,6 +79,37 @@ model ProvisioningJob {
   @@index([status, nextRunAt])
   @@index([instanceId])
   @@map("provisioning_jobs")
+}
+
+model Website {
+  id                           String   @id @default(cuid())
+  instanceId                   String   @unique @map("instance_id")
+  siteName                     String   @unique @map("site_name")
+  hostname                     String   @unique
+  siteStatus                   String   @default("queued") @map("site_status")
+  siteError                    String?  @map("site_error")
+  slug                         String   @unique
+  templateId                   String   @map("template_id")
+  title                        String
+  tagline                      String   @default("")
+  accentColor                  String   @default("#46685f") @map("accent_color")
+  logoUrl                      String   @default("") @map("logo_url")
+  status                       String   @default("draft")
+  pages                        Json     @default("[]")
+  customDomain                 String?  @unique @map("custom_domain")
+  customDomainVerificationToken String? @map("custom_domain_verification_token")
+  customDomainStatus           String?  @map("custom_domain_status")
+  customDomainCreatedAt        DateTime? @map("custom_domain_created_at")
+  customDomainVerifiedAt       DateTime? @map("custom_domain_verified_at")
+  customDomainError            String?  @map("custom_domain_error")
+  version                      Int      @default(1)
+  createdAt                    DateTime @default(now()) @map("created_at")
+  updatedAt                    DateTime @updatedAt @map("updated_at")
+
+  instance Instance @relation(fields: [instanceId], references: [id], onDelete: Cascade)
+
+  @@index([status, updatedAt])
+  @@map("websites")
 }
 
 model SiteBackup {

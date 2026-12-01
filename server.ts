@@ -9,6 +9,7 @@ import { MemoryUnitOfWork } from './src/server/repositories/memoryUnitOfWork.js'
 import { AdminService } from './src/server/services/adminService.js';
 import { BackupService } from './src/server/services/backupService.js';
 import { InstanceService } from './src/server/services/instanceService.js';
+import { WebhookService } from './src/server/services/webhookService.js';
 import { WebsiteService } from './src/server/services/websiteService.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -41,6 +42,9 @@ async function startServer(): Promise<void> {
   const adminService = new AdminService(uow, instanceService, eventBus);
   adminService.registerAuditSubscriber();
 
+  const webhookService = new WebhookService(uow, eventBus);
+  webhookService.registerSubscriber();
+
   const worker = new ProvisioningWorker({
     uow,
     eventBus,
@@ -60,6 +64,7 @@ async function startServer(): Promise<void> {
       websiteService,
       backupService,
       adminService,
+      webhookService,
       baseDomain: BASE_DOMAIN,
     }),
   );

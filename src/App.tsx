@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   Boxes,
+  CheckCircle2,
   DatabaseBackup,
   Globe,
   Menu,
@@ -10,8 +11,9 @@ import {
   Shield,
   Sun,
   X,
+  XCircle,
 } from 'lucide-react';
-import type { Instance, User, Website } from './shared/types.js';
+import type { DomainEvent, Instance, User, Website } from './shared/types.js';
 import { api, setActiveOperatorUserId } from './client/api.js';
 import { CreateWorkspaceModal } from './client/components/CreateWorkspaceModal.js';
 import { AdminPage } from './client/pages/AdminPage.js';
@@ -22,6 +24,24 @@ import { WorkspaceDetailPage } from './client/pages/WorkspaceDetailPage.js';
 import { WorkspacesPage } from './client/pages/WorkspacesPage.js';
 
 type NavRoute = 'workspaces' | 'websites' | 'backups' | 'architecture' | 'admin';
+
+interface ToastItem {
+  id: string;
+  kind: 'success' | 'error';
+  title: string;
+  summary: string;
+}
+
+const TOAST_EVENTS = new Set([
+  'instance.app_installed',
+  'instance.domain_active',
+  'instance.credentials_rotated',
+  'instance.deleted',
+  'backup.completed',
+  'backup.restored',
+  'website.published',
+  'job.failed',
+]);
 
 export default function App() {
   const [route, setRoute] = useState<NavRoute>('workspaces');
@@ -36,6 +56,7 @@ export default function App() {
   const [instances, setInstances] = useState<Instance[]>([]);
   const [websites, setWebsites] = useState<Website[]>([]);
   const [loading, setLoading] = useState(true);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -83,6 +104,34 @@ export default function App() {
     return () => clearInterval(timer);
   }, [loadWorkspaceData]);
 
+  // Real-time SSE notification feed from DomainEventBus
+  useEffect(() => {
+    const es = new EventSource('/api/events');
+    es.onmessage = (msg) => {
+      try {
+        const event = JSON.parse(msg.data) as DomainEvent;
+        const isReadyEvent =
+          event.type === 'instance.status_changed' && event.metadata?.status === 'ready';
+        if (TOAST_EVENTS.has(event.type) || isReadyEvent) {
+          const item: ToastItem = {
+            id: event.id,
+            kind: event.type === 'job.failed' ? 'error' : 'success',
+            title: event.type,
+            summary: event.summary,
+          };
+          setToasts((prev) => [item, ...prev].slice(0, 3));
+          setTimeout(() => {
+            setToasts((prev) => prev.filter((t) => t.id !== item.id));
+          }, 5000);
+          void loadWorkspaceData();
+        }
+      } catch {
+        // ignore keepalives
+      }
+    };
+    return () => es.close();
+  }, [loadWorkspaceData]);
+
   const handleOperatorSwitch = async (userId: string) => {
     setActiveOperatorUserId(userId);
     setSelectedInstanceId(null);
@@ -109,13 +158,13 @@ export default function App() {
       : route === 'websites'
         ? 'Website Builder'
         : route === 'backups'
-          ? 'Backups & Disaster Recovery'
+          ? 'Backups & DR'
           : route === 'architecture'
-            ? 'Architecture & Module Hub'
-            : 'Admin & RBAC Governance';
+            ? 'Architecture Hub'
+            : 'Admin & RBAC';
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex">
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex overflow-x-hidden">
       {/* Desktop Sidebar (248px) */}
       <aside className="hidden md:flex md:w-[248px] md:shrink-0 md:flex-col bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800">
         <div className="h-16 px-5 flex items-center gap-3 border-b border-slate-200 dark:border-slate-800">
@@ -158,7 +207,6 @@ export default function App() {
           })}
         </nav>
 
-        {/* Active Operator Context Switcher */}
         <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-2">
           <label
             htmlFor="operator-select"
@@ -170,7 +218,7 @@ export default function App() {
             id="operator-select"
             value={currentUser?.id ?? 'usr_admin_1'}
             onChange={(e) => void handleOperatorSwitch(e.target.value)}
-            className="w-full px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-200"
+            className="w-full px-2.5 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-200"
           >
             {operators.map((op) => (
               <option key={op.id} value={op.id}>
@@ -190,22 +238,22 @@ export default function App() {
       {mobileMenuOpen && (
         <div className="fixed inset-0 z-50 md:hidden flex">
           <div
-            className="fixed inset-0 bg-slate-950/50"
+            className="fixed inset-0 bg-slate-950/50 backdrop-blur-xs"
             onClick={() => setMobileMenuOpen(false)}
           />
-          <div className="relative w-64 bg-white dark:bg-slate-900 h-full border-r border-slate-200 dark:border-slate-800 flex flex-col z-10">
-            <div className="h-16 px-4 flex items-center justify-between border-b border-slate-200 dark:border-slate-800">
+          <div className="relative w-72 max-w-[85vw] bg-white dark:bg-slate-900 h-full border-r border-slate-200 dark:border-slate-800 flex flex-col z-10">
+            <div className="h-14 px-4 flex items-center justify-between border-b border-slate-200 dark:border-slate-800">
               <span className="font-display font-semibold text-sm">ERPNext Control</span>
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(false)}
-                className="p-1.5 text-slate-500"
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center text-slate-500"
                 aria-label="Close navigation"
               >
-                <X className="w-4 h-4" />
+                <X className="w-5 h-5" />
               </button>
             </div>
-            <nav className="flex-1 p-3 space-y-1">
+            <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
               {navItems.map((item) => {
                 const Icon = item.icon;
                 return (
@@ -217,30 +265,54 @@ export default function App() {
                       setSelectedInstanceId(null);
                       setMobileMenuOpen(false);
                     }}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium rounded-lg ${
+                    className={`w-full min-h-[44px] flex items-center gap-3 px-3 py-2.5 text-sm font-medium rounded-lg ${
                       route === item.id
                         ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300'
                         : 'text-slate-600 dark:text-slate-400'
                     }`}
                   >
-                    <Icon className="w-4 h-4" />
+                    <Icon className="w-4 h-4 shrink-0" />
                     <span>{item.label}</span>
                   </button>
                 );
               })}
             </nav>
+
+            <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-2">
+              <label
+                htmlFor="mobile-operator-select"
+                className="block text-xs font-medium text-slate-500 dark:text-slate-400"
+              >
+                Operator Session (RBAC)
+              </label>
+              <select
+                id="mobile-operator-select"
+                value={currentUser?.id ?? 'usr_admin_1'}
+                onChange={(e) => {
+                  void handleOperatorSwitch(e.target.value);
+                  setMobileMenuOpen(false);
+                }}
+                className="w-full min-h-[44px] px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-200"
+              >
+                {operators.map((op) => (
+                  <option key={op.id} value={op.id}>
+                    {op.name || op.email} ({op.role})
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
         </div>
       )}
 
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="h-16 px-4 sm:px-8 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4 sticky top-0 z-30">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="h-14 md:h-16 px-4 sm:px-8 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 sticky top-0 z-30">
+          <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="md:hidden p-2 -ml-2 text-slate-600 dark:text-slate-300"
+              className="md:hidden min-w-[44px] min-h-[44px] -ml-2 flex items-center justify-center text-slate-600 dark:text-slate-300"
               aria-label="Open menu"
             >
               <Menu className="w-5 h-5" />
@@ -256,11 +328,11 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             <button
               type="button"
               onClick={() => setDarkMode((v) => !v)}
-              className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
               aria-label="Toggle light or dark theme"
               title="Toggle theme"
             >
@@ -269,15 +341,16 @@ export default function App() {
             <button
               type="button"
               onClick={() => setCreateModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3 sm:px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               <Plus className="w-3.5 h-3.5" />
-              New Workspace
+              <span className="hidden xs:inline sm:inline">New Workspace</span>
+              <span className="sm:hidden">New</span>
             </button>
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-8 max-w-[1400px] w-full mx-auto">
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1400px] w-full mx-auto">
           {route === 'workspaces' && selectedInstanceId && (
             <WorkspaceDetailPage
               instanceId={selectedInstanceId}
@@ -320,7 +393,9 @@ export default function App() {
 
           {route === 'backups' && currentUser && <BackupsPage currentUser={currentUser} />}
 
-          {route === 'architecture' && <ArchitecturePage />}
+          {route === 'architecture' && currentUser && (
+            <ArchitecturePage currentUser={currentUser} />
+          )}
 
           {route === 'admin' && currentUser && (
             <AdminPage
@@ -331,6 +406,41 @@ export default function App() {
           )}
         </main>
       </div>
+
+      {/* Real-time DomainEventBus Toast Stack */}
+      {toasts.length > 0 && (
+        <div
+          className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-[calc(100vw-2rem)]"
+          aria-live="polite"
+        >
+          {toasts.map((t) => (
+            <div
+              key={t.id}
+              className="flex items-start gap-2.5 p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-lg text-xs"
+            >
+              {t.kind === 'error' ? (
+                <XCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+              )}
+              <div className="flex-1 min-w-0">
+                <div className="font-mono font-medium text-slate-900 dark:text-slate-100 truncate">
+                  {t.title}
+                </div>
+                <div className="text-slate-600 dark:text-slate-400 mt-0.5">{t.summary}</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setToasts((prev) => prev.filter((item) => item.id !== t.id))}
+                className="text-slate-400 hover:text-slate-700 p-0.5"
+                aria-label="Dismiss notification"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
 
       <CreateWorkspaceModal
         open={createModalOpen}

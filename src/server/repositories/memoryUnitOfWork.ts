@@ -10,6 +10,7 @@ import type {
   SiteBackupSettings,
   User,
   UserRole,
+  WebhookSubscription,
   Website,
   WebsiteDomainAlias,
 } from '../../shared/types.js';
@@ -31,12 +32,17 @@ import type {
   UpdateInstanceData,
   UpdateWebsiteData,
   UserRepository,
+  WebhookRepository,
   WebsiteRepository,
 } from './interfaces.js';
 
 interface InternalInstance extends Instance {
   adminPasswordCiphertext: string | null;
   pendingAdminPasswordCiphertext: string | null;
+}
+
+interface InternalWebhook extends WebhookSubscription {
+  signingSecret: string;
 }
 
 export class MemoryUnitOfWork implements UnitOfWork {
@@ -46,6 +52,7 @@ export class MemoryUnitOfWork implements UnitOfWork {
   readonly websites: WebsiteRepository;
   readonly backups: BackupRepository;
   readonly audit: AuditRepository;
+  readonly webhooks: WebhookRepository;
 
   private readonly userMap = new Map<string, User>();
   private readonly instanceMap = new Map<string, InternalInstance>();
@@ -53,6 +60,7 @@ export class MemoryUnitOfWork implements UnitOfWork {
   private readonly websiteMap = new Map<string, Website>();
   private readonly siteBackupMap = new Map<string, SiteBackup>();
   private readonly snapshotMap = new Map<string, BackupSnapshot>();
+  private readonly webhookMap = new Map<string, InternalWebhook>();
   private readonly auditEntries: AuditLogEntry[] = [];
   private backupSettings: SiteBackupSettings;
   private s3Credentials: EncryptedSiteBackupCredentials | null = null;
@@ -82,6 +90,7 @@ export class MemoryUnitOfWork implements UnitOfWork {
     this.websites = this.buildWebsiteRepo();
     this.backups = this.buildBackupRepo();
     this.audit = this.buildAuditRepo();
+    this.webhooks = this.buildWebhookRepo();
 
     this.seedInitialState();
   }
@@ -213,6 +222,14 @@ export class MemoryUnitOfWork implements UnitOfWork {
           idempotencyKey: data.idempotencyKey,
           hasCredentials: true,
           hasPendingCredentials: false,
+          installedApps: ['erpnext'],
+          resources: {
+            tier: 'starter',
+            workers: 2,
+            maxConnections: 40,
+            storageQuotaGb: 25,
+            storageUsedGb: 1.4,
+          },
           adminPasswordCiphertext: data.adminPasswordCiphertext,
           pendingAdminPasswordCiphertext: null,
           createdAt: now,
@@ -267,6 +284,10 @@ export class MemoryUnitOfWork implements UnitOfWork {
     return {
       listAll: async () =>
         Array.from(this.jobMap.values()).sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+      listByInstance: async (instanceId) =>
+        Array.from(this.jobMap.values())
+          .filter((j) => j.instanceId === instanceId)
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
       findById: async (id) => this.jobMap.get(id) ?? null,
       findLatestForInstance: async (instanceId) =>
         Array.from(this.jobMap.values())
@@ -281,6 +302,7 @@ export class MemoryUnitOfWork implements UnitOfWork {
           siteBackupId: data.siteBackupId ?? null,
           rollbackSiteBackupId: data.rollbackSiteBackupId ?? null,
           aliasId: data.aliasId ?? null,
+          appId: data.appId ?? null,
           status: 'queued',
           attempts: 0,
           maxAttempts: data.maxAttempts,
@@ -600,6 +622,57 @@ export class MemoryUnitOfWork implements UnitOfWork {
     };
   }
 
+  private buildWebhookRepo(): WebhookRepository {
+    const toPublic = (row: InternalWebhook): WebhookSubscription => {
+      const { signingSecret: _s, ...pub } = row;
+      return pub;
+    };
+    return {
+      list: async () =>
+        Array.from(this.webhookMap.values())
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+          .map(toPublic),
+      findById: async (id) => this.webhookMap.get(id) ?? null,
+      create: async (input) => {
+        const hook: InternalWebhook = {
+          id: `whk_${randomUUID().slice(0, 8)}`,
+          name: input.name,
+          url: input.url,
+          events: input.events,
+          active: true,
+          signingSecret: input.signingSecret,
+          signingSecretPreview: `${input.signingSecret.slice(0, 8)}••••`,
+          deliveryCount: 0,
+          lastDeliveredAt: null,
+          lastStatusCode: null,
+          createdAt: new Date().toISOString(),
+        };
+        this.webhookMap.set(hook.id, hook);
+        return toPublic(hook);
+      },
+      recordDelivery: async (id, statusCode) => {
+        const hook = this.webhookMap.get(id);
+        if (!hook) return;
+        this.webhookMap.set(id, {
+          ...hook,
+          deliveryCount: hook.deliveryCount + 1,
+          lastDeliveredAt: new Date().toISOString(),
+          lastStatusCode: statusCode,
+        });
+      },
+      toggle: async (id, active) => {
+        const hook = this.webhookMap.get(id);
+        if (!hook) throw new NotFoundError('Webhook subscription not found');
+        const updated = { ...hook, active };
+        this.webhookMap.set(id, updated);
+        return toPublic(updated);
+      },
+      delete: async (id) => {
+        this.webhookMap.delete(id);
+      },
+    };
+  }
+
   private seedInitialState(): void {
     const now = Date.now();
     const iso = (offsetMs: number) => new Date(now + offsetMs).toISOString();
@@ -656,6 +729,14 @@ export class MemoryUnitOfWork implements UnitOfWork {
       idempotencyKey: 'seed-meridian-01',
       hasCredentials: true,
       hasPendingCredentials: false,
+      installedApps: ['erpnext', 'hrms', 'payments', 'insights'],
+      resources: {
+        tier: 'enterprise',
+        workers: 8,
+        maxConnections: 300,
+        storageQuotaGb: 500,
+        storageUsedGb: 84.6,
+      },
       adminPasswordCiphertext: encryptCredential('Meridian#Ops2026!', this.encryptionKey),
       pendingAdminPasswordCiphertext: null,
       createdAt: iso(-22 * 86400_000),
@@ -680,6 +761,14 @@ export class MemoryUnitOfWork implements UnitOfWork {
       idempotencyKey: 'seed-solis-01',
       hasCredentials: true,
       hasPendingCredentials: false,
+      installedApps: ['erpnext', 'hrms'],
+      resources: {
+        tier: 'growth',
+        workers: 4,
+        maxConnections: 120,
+        storageQuotaGb: 100,
+        storageUsedGb: 18.2,
+      },
       adminPasswordCiphertext: encryptCredential('Solis#BioLab99!', this.encryptionKey),
       pendingAdminPasswordCiphertext: null,
       createdAt: iso(-14 * 86400_000),
@@ -704,6 +793,14 @@ export class MemoryUnitOfWork implements UnitOfWork {
       idempotencyKey: 'seed-vanguard-01',
       hasCredentials: true,
       hasPendingCredentials: false,
+      installedApps: ['erpnext', 'webshop', 'posawesome'],
+      resources: {
+        tier: 'growth',
+        workers: 4,
+        maxConnections: 120,
+        storageQuotaGb: 100,
+        storageUsedGb: 26.5,
+      },
       adminPasswordCiphertext: encryptCredential('Vanguard#CNC2026', this.encryptionKey),
       pendingAdminPasswordCiphertext: null,
       createdAt: iso(-9 * 86400_000),
@@ -728,6 +825,14 @@ export class MemoryUnitOfWork implements UnitOfWork {
       idempotencyKey: 'seed-kestrel-01',
       hasCredentials: true,
       hasPendingCredentials: false,
+      installedApps: ['erpnext'],
+      resources: {
+        tier: 'starter',
+        workers: 2,
+        maxConnections: 40,
+        storageQuotaGb: 25,
+        storageUsedGb: 0.8,
+      },
       adminPasswordCiphertext: encryptCredential('Kestrel#Cold2026', this.encryptionKey),
       pendingAdminPasswordCiphertext: null,
       createdAt: iso(-2 * 86400_000),
@@ -735,6 +840,20 @@ export class MemoryUnitOfWork implements UnitOfWork {
     };
 
     [inst1, inst2, inst3, inst4].forEach((i) => this.instanceMap.set(i.id, i));
+
+    this.webhookMap.set('whk_seed_1', {
+      id: 'whk_seed_1',
+      name: 'Data Warehouse Sync',
+      url: 'https://ingest.meridian-erp.io/webhooks/platform',
+      events: ['instance.status_changed', 'backup.completed', 'website.published'],
+      active: true,
+      signingSecret: 'whsec_meridian_demo_99182384',
+      signingSecretPreview: 'whsec_me••••',
+      deliveryCount: 14,
+      lastDeliveredAt: iso(-3600_000),
+      lastStatusCode: 202,
+      createdAt: iso(-10 * 86400_000),
+    });
 
     const web1: Website = {
       id: 'web_meridian',

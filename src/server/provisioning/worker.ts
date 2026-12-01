@@ -4,6 +4,7 @@ import {
   BackupSiteHandler,
   ConfigureDomainHandler,
   DeleteInstanceHandler,
+  InstallAppHandler,
   ProvisionInstanceHandler,
   RestoreSiteHandler,
   RotateCredentialsHandler,
@@ -55,6 +56,7 @@ export class ProvisioningWorker {
     this.registry.register(new RestoreSiteHandler());
     this.registry.register(new RotateCredentialsHandler());
     this.registry.register(new ConfigureDomainHandler());
+    this.registry.register(new InstallAppHandler());
     this.registry.register(new WebsiteProvisionHandler());
     this.registry.register(new WebsitePublishHandler());
     this.registry.register(new WebsiteDomainHandler());

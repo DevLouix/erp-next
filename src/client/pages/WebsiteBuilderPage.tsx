@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  Download,
   Globe,
   LayoutTemplate,
   Plus,
@@ -30,6 +31,7 @@ interface WebsiteBuilderPageProps {
 }
 
 type BuilderTab = 'settings' | 'pages' | 'domains';
+type MobilePane = 'editor' | 'preview';
 
 export function WebsiteBuilderPage({
   instances,
@@ -47,11 +49,11 @@ export function WebsiteBuilderPage({
   const website = websites.find((w) => w.instanceId === currentInstanceId) ?? null;
 
   const [tab, setTab] = useState<BuilderTab>('pages');
+  const [mobilePane, setMobilePane] = useState<MobilePane>('editor');
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  // Editable website draft state
   const [title, setTitle] = useState('');
   const [tagline, setTagline] = useState('');
   const [accentColor, setAccentColor] = useState('#1F5E43');
@@ -108,13 +110,23 @@ export function WebsiteBuilderPage({
     setActivePageId(id);
   };
 
+  const deletePage = (pageId: string) => {
+    if (pages.length <= 1) return;
+    const next = pages.filter((p) => p.id !== pageId);
+    setPages(next);
+    if (activePageId === pageId) {
+      setActivePageId(next[0]?.id ?? '');
+    }
+  };
+
   const addBlock = () => {
     if (!activePage) return;
     const block = newWebsiteBlock(newBlockType, `blk_${Date.now()}`);
+    if (['feature-grid', 'stats', 'pricing', 'testimonials', 'case-studies', 'faq', 'logo-strip'].includes(newBlockType)) {
+      block.items = [{ title: 'New highlight item', body: 'Describe the outcome or specification.', meta: '' }];
+    }
     setPages(
-      pages.map((p) =>
-        p.id === activePage.id ? { ...p, blocks: [...p.blocks, block] } : p,
-      ),
+      pages.map((p) => (p.id === activePage.id ? { ...p, blocks: [...p.blocks, block] } : p)),
     );
   };
 
@@ -129,6 +141,65 @@ export function WebsiteBuilderPage({
           ? {
               ...p,
               blocks: p.blocks.map((b) => (b.id === blockId ? { ...b, ...patch } : b)),
+            }
+          : p,
+      ),
+    );
+  };
+
+  const addBlockItem = (blockId: string) => {
+    if (!activePage) return;
+    setPages(
+      pages.map((p) =>
+        p.id === activePage.id
+          ? {
+              ...p,
+              blocks: p.blocks.map((b) =>
+                b.id === blockId
+                  ? { ...b, items: [...b.items, { title: 'Item title', body: 'Item description', meta: '' }] }
+                  : b,
+              ),
+            }
+          : p,
+      ),
+    );
+  };
+
+  const updateBlockItem = (
+    blockId: string,
+    idx: number,
+    patch: Partial<{ title: string; body: string; meta: string }>,
+  ) => {
+    if (!activePage) return;
+    setPages(
+      pages.map((p) =>
+        p.id === activePage.id
+          ? {
+              ...p,
+              blocks: p.blocks.map((b) =>
+                b.id === blockId
+                  ? {
+                      ...b,
+                      items: b.items.map((item, i) => (i === idx ? { ...item, ...patch } : item)),
+                    }
+                  : b,
+              ),
+            }
+          : p,
+      ),
+    );
+  };
+
+  const removeBlockItem = (blockId: string, idx: number) => {
+    if (!activePage) return;
+    setPages(
+      pages.map((p) =>
+        p.id === activePage.id
+          ? {
+              ...p,
+              blocks: p.blocks.map((b) =>
+                b.id === blockId ? { ...b, items: b.items.filter((_, i) => i !== idx) } : b,
+              ),
             }
           : p,
       ),
@@ -158,22 +229,58 @@ export function WebsiteBuilderPage({
     );
   };
 
+  const exportStaticHtml = () => {
+    if (!website || !activePage) return;
+    const esc = (s: string) =>
+      s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const sections = activePage.blocks
+      .map(
+        (b) => `<section style="padding:48px 24px;border-bottom:1px solid #e2e8f0;">
+        ${b.eyebrow ? `<p style="color:${accentColor};font-size:12px;font-weight:600;">${esc(b.eyebrow)}</p>` : ''}
+        <h2 style="font-size:24px;margin:8px 0;">${esc(b.heading)}</h2>
+        ${b.body ? `<p style="color:#475569;max-width:640px;line-height:1.6;">${esc(b.body)}</p>` : ''}
+        ${
+          b.items.length
+            ? `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px;margin-top:20px;">${b.items
+                .map(
+                  (it) => `<div style="padding:16px;border:1px solid #e2e8f0;border-radius:8px;background:#f8fafc;">
+                    <strong>${esc(it.title)}</strong>
+                    ${it.body ? `<p style="font-size:13px;color:#475569;">${esc(it.body)}</p>` : ''}
+                    ${it.meta ? `<p style="font-size:12px;color:#64748b;">${esc(it.meta)}</p>` : ''}
+                  </div>`,
+                )
+                .join('')}</div>`
+            : ''
+        }
+      </section>`,
+      )
+      .join('\n');
+    const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(activePage.metaTitle || activePage.title)} - ${esc(title)}</title><meta name="description" content="${esc(activePage.metaDescription)}"></head><body style="margin:0;font-family:system-ui,sans-serif;color:#0f172a;"><header style="padding:16px 24px;border-bottom:1px solid #e2e8f0;display:flex;justify-content:space-between;align-items:center;"><strong>${esc(title)}</strong><span style="background:${accentColor};color:#fff;padding:6px 12px;border-radius:6px;font-size:12px;">ERP Portal</span></header><main>${sections}</main></body></html>`;
+    const blob = new Blob([html], { type: 'text/html' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${website.slug}-${activePage.slug}.html`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <div className="space-y-6">
       {/* Workspace Selector Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
-        <div className="flex flex-wrap items-center gap-3">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5">
+        <div className="flex flex-wrap items-center gap-3 min-w-0">
           <label
             htmlFor="wb-workspace-select"
             className="text-xs font-medium text-slate-600 dark:text-slate-400"
           >
-            ERP Workspace
+            Workspace
           </label>
           <select
             id="wb-workspace-select"
             value={currentInstanceId}
             onChange={(e) => onSelectInstance(e.target.value)}
-            className="px-3 py-1.5 text-xs font-medium bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+            className="min-h-[40px] max-w-full px-3 py-1.5 text-xs font-medium bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
           >
             {readyInstances.length === 0 ? (
               <option value="">No ready workspaces</option>
@@ -187,18 +294,24 @@ export function WebsiteBuilderPage({
           </select>
 
           {website && (
-            <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
               <StatusText status={website.status} />
               <span aria-hidden="true">·</span>
               <span className="font-mono tabular-nums">v{website.version}</span>
-              <span aria-hidden="true">·</span>
-              <span className="font-mono">{website.hostname}</span>
             </div>
           )}
         </div>
 
         {website && (
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={exportStaticHtml}
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Export HTML
+            </button>
             <button
               type="button"
               disabled={busy}
@@ -207,7 +320,7 @@ export function WebsiteBuilderPage({
                   await api.updateWebsitePages(website.id, pages, website.version);
                 }, 'Pages saved as draft.')
               }
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
             >
               <Save className="w-3.5 h-3.5" />
               Save Pages
@@ -220,7 +333,7 @@ export function WebsiteBuilderPage({
                   await api.publishWebsite(website.id, website.version);
                 }, 'Website publish job queued on Frappe Bench.')
               }
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap"
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap"
             >
               <Rocket className="w-3.5 h-3.5" />
               Publish Site
@@ -240,9 +353,9 @@ export function WebsiteBuilderPage({
         </div>
       )}
 
-      {/* Template Picker when workspace has no website yet */}
+      {/* Template Picker */}
       {currentInstance && !website && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-5">
           <div>
             <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
               Choose a starting template for {currentInstance.companyName}
@@ -284,7 +397,7 @@ export function WebsiteBuilderPage({
                       await api.createWebsite(currentInstance.id, tpl.id);
                     }, `Provisioned ${tpl.name} website.`)
                   }
-                  className="w-full px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap"
+                  className="w-full min-h-[44px] px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap"
                 >
                   Use {tpl.name}
                 </button>
@@ -296,537 +409,663 @@ export function WebsiteBuilderPage({
 
       {/* Split Editor + Live Preview */}
       {website && (
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-          {/* Left Studio Controls */}
-          <div className="xl:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-            <div className="flex items-center gap-1 p-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
-              {(
-                [
-                  ['pages', 'Pages & Blocks'],
-                  ['settings', 'Brand & Template'],
-                  ['domains', 'Domains & Aliases'],
-                ] as const
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setTab(key)}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                    tab === key
-                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
+        <div className="space-y-4">
+          {/* Mobile / Tablet Pane Switcher (< xl) */}
+          <div className="xl:hidden flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
+            <button
+              type="button"
+              onClick={() => setMobilePane('editor')}
+              className={`flex-1 min-h-[40px] px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                mobilePane === 'editor'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              Studio Editor
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobilePane('preview')}
+              className={`flex-1 min-h-[40px] px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                mobilePane === 'preview'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              Live Preview
+            </button>
+          </div>
 
-            {tab === 'pages' && (
-              <div className="p-5 space-y-5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    {pages.map((p) => (
-                      <button
-                        key={p.id}
-                        type="button"
-                        onClick={() => setActivePageId(p.id)}
-                        className={`px-2.5 py-1 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
-                          p.id === activePage?.id
-                            ? 'bg-emerald-700 text-white border-emerald-700'
-                            : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
-                        }`}
-                      >
-                        /{p.slug}
-                      </button>
-                    ))}
-                  </div>
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+            {/* Left Studio Controls */}
+            <div
+              className={`xl:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden ${
+                mobilePane === 'editor' ? 'block' : 'hidden xl:block'
+              }`}
+            >
+              <div className="flex items-center gap-1 p-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 overflow-x-auto">
+                {(
+                  [
+                    ['pages', 'Pages & Blocks'],
+                    ['settings', 'Brand & Template'],
+                    ['domains', 'Domains & Aliases'],
+                  ] as const
+                ).map(([key, label]) => (
                   <button
+                    key={key}
                     type="button"
-                    onClick={addPage}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 rounded-md whitespace-nowrap"
+                    onClick={() => setTab(key)}
+                    className={`min-h-[36px] px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                      tab === key
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                    }`}
                   >
-                    <Plus className="w-3.5 h-3.5" />
-                    Page
+                    {label}
                   </button>
-                </div>
+                ))}
+              </div>
 
-                {activePage && (
-                  <div className="space-y-4">
-                    <div className="grid grid-cols-2 gap-3 pb-4 border-b border-slate-200 dark:border-slate-800">
-                      <div>
-                        <label className="block text-xs text-slate-500 mb-1">Page Title</label>
-                        <input
-                          type="text"
-                          value={activePage.title}
-                          onChange={(e) =>
-                            setPages(
-                              pages.map((p) =>
-                                p.id === activePage.id ? { ...p, title: e.target.value } : p,
-                              ),
-                            )
-                          }
-                          className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-md"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs text-slate-500 mb-1">URL Slug</label>
-                        <input
-                          type="text"
-                          value={activePage.slug}
-                          onChange={(e) =>
-                            setPages(
-                              pages.map((p) =>
-                                p.id === activePage.id ? { ...p, slug: e.target.value } : p,
-                              ),
-                            )
-                          }
-                          className="w-full px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-md"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="space-y-3 max-h-[420px] overflow-y-auto pr-1">
-                      {activePage.blocks.map((blk, i) => (
-                        <div
-                          key={blk.id}
-                          className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2.5"
+              {tab === 'pages' && (
+                <div className="p-4 sm:p-5 space-y-5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {pages.map((p) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => setActivePageId(p.id)}
+                          className={`min-h-[34px] px-2.5 py-1 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
+                            p.id === activePage?.id
+                              ? 'bg-emerald-700 text-white border-emerald-700'
+                              : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                          }`}
                         >
-                          <div className="flex items-center justify-between">
-                            <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
-                              {i + 1}. {blk.type}
-                            </span>
-                            <div className="flex items-center gap-1">
+                          /{p.slug}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={addPage}
+                      className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 rounded-md whitespace-nowrap shrink-0"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      Page
+                    </button>
+                  </div>
+
+                  {activePage && (
+                    <div className="space-y-4">
+                      <div className="space-y-3 pb-4 border-b border-slate-200 dark:border-slate-800">
+                        <div className="grid grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-xs text-slate-500 mb-1">Page Title</label>
+                            <input
+                              type="text"
+                              value={activePage.title}
+                              onChange={(e) =>
+                                setPages(
+                                  pages.map((p) =>
+                                    p.id === activePage.id ? { ...p, title: e.target.value } : p,
+                                  ),
+                                )
+                              }
+                              className="w-full min-h-[36px] px-2.5 py-1.5 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-md"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-xs text-slate-500 mb-1">URL Slug</label>
+                            <input
+                              type="text"
+                              value={activePage.slug}
+                              onChange={(e) =>
+                                setPages(
+                                  pages.map((p) =>
+                                    p.id === activePage.id ? { ...p, slug: e.target.value } : p,
+                                  ),
+                                )
+                              }
+                              className="w-full min-h-[36px] px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-md"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <input
+                            type="text"
+                            value={activePage.metaTitle}
+                            onChange={(e) =>
+                              setPages(
+                                pages.map((p) =>
+                                  p.id === activePage.id ? { ...p, metaTitle: e.target.value } : p,
+                                ),
+                              )
+                            }
+                            placeholder="SEO Meta Title"
+                            className="w-full min-h-[36px] px-2.5 py-1.5 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-md"
+                          />
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="text"
+                              value={activePage.metaDescription}
+                              onChange={(e) =>
+                                setPages(
+                                  pages.map((p) =>
+                                    p.id === activePage.id
+                                      ? { ...p, metaDescription: e.target.value }
+                                      : p,
+                                  ),
+                                )
+                              }
+                              placeholder="SEO Meta Description"
+                              className="flex-1 min-h-[36px] px-2.5 py-1.5 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-md"
+                            />
+                            {pages.length > 1 && activePage.slug !== 'home' && (
                               <button
                                 type="button"
-                                onClick={() => moveBlock(blk.id, -1)}
-                                className="p-1 text-slate-400 hover:text-slate-700"
-                                aria-label="Move block up"
-                              >
-                                <ArrowUp className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => moveBlock(blk.id, 1)}
-                                className="p-1 text-slate-400 hover:text-slate-700"
-                                aria-label="Move block down"
-                              >
-                                <ArrowDown className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => removeBlock(blk.id)}
-                                className="p-1 text-slate-400 hover:text-red-600"
-                                aria-label="Remove block"
+                                onClick={() => deletePage(activePage.id)}
+                                className="p-2 text-slate-400 hover:text-red-600"
+                                aria-label="Delete page"
+                                title="Delete page"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
-                            </div>
+                            )}
                           </div>
-
-                          <input
-                            type="text"
-                            value={blk.heading}
-                            onChange={(e) => updateBlock(blk.id, { heading: e.target.value })}
-                            placeholder="Section heading"
-                            className="w-full px-2.5 py-1.5 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
-                          />
-                          <textarea
-                            rows={2}
-                            value={blk.body}
-                            onChange={(e) => updateBlock(blk.id, { body: e.target.value })}
-                            placeholder="Section copy..."
-                            className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
-                          />
                         </div>
-                      ))}
-                    </div>
-
-                    <div className="flex items-center gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
-                      <select
-                        value={newBlockType}
-                        onChange={(e) => setNewBlockType(e.target.value as WebsiteBlockType)}
-                        className="flex-1 px-2.5 py-1.5 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
-                      >
-                        {WEBSITE_BLOCK_TYPES.map((t) => (
-                          <option key={t} value={t}>
-                            {t}
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        onClick={addBlock}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 dark:bg-slate-100 dark:text-slate-900 rounded-lg whitespace-nowrap"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        Add Block
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {tab === 'settings' && (
-              <div className="p-5 space-y-5">
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void run(async () => {
-                      await api.updateWebsiteSettings(website.id, {
-                        title,
-                        tagline,
-                        accentColor,
-                        logoUrl,
-                        expectedVersion: website.version,
-                      });
-                    }, 'Brand settings saved.');
-                  }}
-                  className="space-y-4"
-                >
-                  <div>
-                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                      Site Title
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={title}
-                      onChange={(e) => setTitle(e.target.value)}
-                      className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                      Tagline
-                    </label>
-                    <input
-                      type="text"
-                      value={tagline}
-                      onChange={(e) => setTagline(e.target.value)}
-                      className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
-                    />
-                  </div>
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                        Accent Color
-                      </label>
-                      <div className="flex items-center gap-2">
-                        <input
-                          type="color"
-                          value={accentColor}
-                          onChange={(e) => setAccentColor(e.target.value)}
-                          className="w-9 h-9 rounded border border-slate-300 dark:border-slate-700 cursor-pointer"
-                        />
-                        <input
-                          type="text"
-                          value={accentColor}
-                          onChange={(e) => setAccentColor(e.target.value)}
-                          className="flex-1 px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
-                        />
                       </div>
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                        HTTPS Logo URL
-                      </label>
-                      <input
-                        type="url"
-                        value={logoUrl}
-                        onChange={(e) => setLogoUrl(e.target.value)}
-                        placeholder="https://..."
-                        className="w-full px-2.5 py-2 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
-                      />
-                    </div>
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={busy}
-                    className="w-full px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors"
-                  >
-                    Save Brand Settings
-                  </button>
-                </form>
 
-                <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2">
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
-                    Switch Starter Template (replaces draft pages)
-                  </label>
-                  <div className="grid grid-cols-2 gap-2">
-                    {templates.map((t) => (
-                      <button
-                        key={t.id}
-                        type="button"
-                        disabled={busy || website.templateId === t.id}
-                        onClick={() =>
-                          void run(async () => {
-                            await api.switchWebsiteTemplate(
-                              website.id,
-                              t.id as WebsiteTemplateId,
-                              website.version,
-                            );
-                          }, `Switched template to ${t.name}.`)
-                        }
-                        className="px-2.5 py-2 text-xs border border-slate-200 dark:border-slate-700 rounded-lg text-left hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-45"
-                      >
-                        <div className="font-medium text-slate-800 dark:text-slate-200 truncate">
-                          {t.name}
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {tab === 'domains' && (
-              <div className="p-5 space-y-5">
-                <div className="space-y-2">
-                  <h4 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                    Primary Custom Domain
-                  </h4>
-                  {website.customDomain ? (
-                    <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-mono text-slate-900 dark:text-slate-100">
-                          {website.customDomain}
-                        </span>
-                        <StatusText status={website.customDomainStatus ?? 'pending'} />
-                      </div>
-                      <div className="flex items-center gap-2">
-                        {website.customDomainStatus === 'pending' && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void run(async () => {
-                                await api.verifyWebsiteDomain(website.id);
-                              }, 'Primary website domain verified.')
-                            }
-                            className="px-3 py-1 text-xs font-medium text-white bg-emerald-700 rounded-md"
+                      <div className="space-y-3 max-h-[420px] overflow-y-auto pr-1">
+                        {activePage.blocks.map((blk, i) => (
+                          <div
+                            key={blk.id}
+                            className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2.5"
                           >
-                            Verify DNS
-                          </button>
-                        )}
+                            <div className="flex items-center justify-between">
+                              <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
+                                {i + 1}. {blk.type}
+                              </span>
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => moveBlock(blk.id, -1)}
+                                  className="p-1.5 text-slate-400 hover:text-slate-700"
+                                  aria-label="Move block up"
+                                >
+                                  <ArrowUp className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => moveBlock(blk.id, 1)}
+                                  className="p-1.5 text-slate-400 hover:text-slate-700"
+                                  aria-label="Move block down"
+                                >
+                                  <ArrowDown className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => removeBlock(blk.id)}
+                                  className="p-1.5 text-slate-400 hover:text-red-600"
+                                  aria-label="Remove block"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+
+                            <input
+                              type="text"
+                              value={blk.heading}
+                              onChange={(e) => updateBlock(blk.id, { heading: e.target.value })}
+                              placeholder="Section heading"
+                              className="w-full px-2.5 py-1.5 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
+                            />
+                            <textarea
+                              rows={2}
+                              value={blk.body}
+                              onChange={(e) => updateBlock(blk.id, { body: e.target.value })}
+                              placeholder="Section copy..."
+                              className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
+                            />
+
+                            {/* Structured Items Editor */}
+                            {blk.items.length > 0 && (
+                              <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                                {blk.items.map((item, itemIdx) => (
+                                  <div
+                                    key={itemIdx}
+                                    className="p-2 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1.5"
+                                  >
+                                    <div className="flex items-center gap-2">
+                                      <input
+                                        type="text"
+                                        value={item.title}
+                                        onChange={(e) =>
+                                          updateBlockItem(blk.id, itemIdx, { title: e.target.value })
+                                        }
+                                        placeholder="Item title"
+                                        className="flex-1 px-2 py-1 text-xs font-medium bg-transparent border border-slate-200 dark:border-slate-700 rounded"
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={() => removeBlockItem(blk.id, itemIdx)}
+                                        className="text-slate-400 hover:text-red-600 p-1"
+                                        aria-label="Remove item"
+                                      >
+                                        <Trash2 className="w-3 h-3" />
+                                      </button>
+                                    </div>
+                                    <input
+                                      type="text"
+                                      value={item.body}
+                                      onChange={(e) =>
+                                        updateBlockItem(blk.id, itemIdx, { body: e.target.value })
+                                      }
+                                      placeholder="Item description"
+                                      className="w-full px-2 py-1 text-xs bg-transparent border border-slate-200 dark:border-slate-700 rounded"
+                                    />
+                                  </div>
+                                ))}
+                                <button
+                                  type="button"
+                                  onClick={() => addBlockItem(blk.id)}
+                                  className="text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:underline"
+                                >
+                                  + Add Item
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="flex items-center gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                        <select
+                          value={newBlockType}
+                          onChange={(e) => setNewBlockType(e.target.value as WebsiteBlockType)}
+                          className="flex-1 min-h-[40px] px-2.5 py-1.5 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                        >
+                          {WEBSITE_BLOCK_TYPES.map((t) => (
+                            <option key={t} value={t}>
+                              {t}
+                            </option>
+                          ))}
+                        </select>
                         <button
                           type="button"
-                          onClick={() =>
-                            void run(async () => {
-                              await api.detachWebsiteDomain(website.id);
-                            }, 'Primary domain detachment queued.')
-                          }
-                          className="px-3 py-1 text-xs text-red-600 border border-red-200 rounded-md"
+                          onClick={addBlock}
+                          className="min-h-[40px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 dark:bg-slate-100 dark:text-slate-900 rounded-lg whitespace-nowrap"
                         >
-                          Remove
+                          <Plus className="w-3.5 h-3.5" />
+                          Add Block
                         </button>
                       </div>
                     </div>
-                  ) : (
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        void run(async () => {
-                          await api.attachWebsiteDomain(website.id, domainInput);
-                          setDomainInput('');
-                        }, 'Primary website domain attached.');
-                      }}
-                      className="flex gap-2"
-                    >
-                      <input
-                        type="text"
-                        required
-                        value={domainInput}
-                        onChange={(e) => setDomainInput(e.target.value)}
-                        placeholder="www.yourcompany.com"
-                        className="flex-1 px-3 py-1.5 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
-                      />
-                      <button
-                        type="submit"
-                        className="px-3 py-1.5 text-xs font-medium text-white bg-emerald-700 rounded-lg"
-                      >
-                        Attach
-                      </button>
-                    </form>
                   )}
                 </div>
+              )}
 
-                <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <h4 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                      Domain Aliases ({website.domainAliases.length}/20)
-                    </h4>
-                  </div>
+              {tab === 'settings' && (
+                <div className="p-4 sm:p-5 space-y-5">
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
                       void run(async () => {
-                        await api.addWebsiteAlias(website.id, aliasInput);
-                        setAliasInput('');
-                      }, 'Added domain alias.');
+                        await api.updateWebsiteSettings(website.id, {
+                          title,
+                          tagline,
+                          accentColor,
+                          logoUrl,
+                          expectedVersion: website.version,
+                        });
+                      }, 'Brand settings saved.');
                     }}
-                    className="flex gap-2"
+                    className="space-y-4"
                   >
-                    <input
-                      type="text"
-                      required
-                      value={aliasInput}
-                      onChange={(e) => setAliasInput(e.target.value)}
-                      placeholder="eu.yourcompany.com"
-                      className="flex-1 px-3 py-1.5 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
-                    />
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                        Site Title
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={title}
+                        onChange={(e) => setTitle(e.target.value)}
+                        className="w-full min-h-[40px] px-3 py-2 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                        Tagline
+                      </label>
+                      <input
+                        type="text"
+                        value={tagline}
+                        onChange={(e) => setTagline(e.target.value)}
+                        className="w-full min-h-[40px] px-3 py-2 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                      />
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                          Accent Color
+                        </label>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="color"
+                            value={accentColor}
+                            onChange={(e) => setAccentColor(e.target.value)}
+                            className="w-10 h-10 rounded border border-slate-300 dark:border-slate-700 cursor-pointer shrink-0"
+                          />
+                          <input
+                            type="text"
+                            value={accentColor}
+                            onChange={(e) => setAccentColor(e.target.value)}
+                            className="flex-1 min-h-[40px] px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                          />
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                          HTTPS Logo URL
+                        </label>
+                        <input
+                          type="url"
+                          value={logoUrl}
+                          onChange={(e) => setLogoUrl(e.target.value)}
+                          placeholder="https://..."
+                          className="w-full min-h-[40px] px-2.5 py-2 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                        />
+                      </div>
+                    </div>
                     <button
                       type="submit"
-                      className="px-3 py-1.5 text-xs font-medium text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-700 rounded-lg"
+                      disabled={busy}
+                      className="w-full min-h-[44px] px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors"
                     >
-                      Add Alias
+                      Save Brand Settings
                     </button>
                   </form>
 
-                  <div className="space-y-2">
-                    {website.domainAliases.map((alias) => (
-                      <div
-                        key={alias.id}
-                        className="flex items-center justify-between p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs"
-                      >
-                        <div>
-                          <div className="font-mono text-slate-800 dark:text-slate-200">
-                            {alias.domain}
+                  <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2">
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
+                      Switch Starter Template (replaces draft pages)
+                    </label>
+                    <div className="grid grid-cols-2 gap-2">
+                      {templates.map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          disabled={busy || website.templateId === t.id}
+                          onClick={() =>
+                            void run(async () => {
+                              await api.switchWebsiteTemplate(
+                                website.id,
+                                t.id as WebsiteTemplateId,
+                                website.version,
+                              );
+                            }, `Switched template to ${t.name}.`)
+                          }
+                          className="min-h-[40px] px-2.5 py-2 text-xs border border-slate-200 dark:border-slate-700 rounded-lg text-left hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-45"
+                        >
+                          <div className="font-medium text-slate-800 dark:text-slate-200 truncate">
+                            {t.name}
                           </div>
-                          <StatusText status={alias.status} />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {tab === 'domains' && (
+                <div className="p-4 sm:p-5 space-y-5">
+                  <div className="space-y-2">
+                    <h4 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      Primary Custom Domain
+                    </h4>
+                    {website.customDomain ? (
+                      <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-mono text-slate-900 dark:text-slate-100 break-all">
+                            {website.customDomain}
+                          </span>
+                          <StatusText status={website.customDomainStatus ?? 'pending'} />
                         </div>
-                        <div className="flex items-center gap-2">
-                          {alias.status === 'pending' && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          {website.customDomainStatus === 'pending' && (
                             <button
                               type="button"
                               onClick={() =>
                                 void run(async () => {
-                                  await api.verifyWebsiteAlias(website.id, alias.id);
-                                }, 'Alias verified and queued.')
+                                  await api.verifyWebsiteDomain(website.id);
+                                }, 'Primary website domain verified.')
                               }
-                              className="text-emerald-700 dark:text-emerald-400 font-medium"
+                              className="min-h-[36px] px-3 py-1 text-xs font-medium text-white bg-emerald-700 rounded-md"
                             >
-                              Verify
+                              Verify DNS
                             </button>
                           )}
                           <button
                             type="button"
                             onClick={() =>
                               void run(async () => {
-                                await api.removeWebsiteAlias(website.id, alias.id);
-                              }, 'Alias removed.')
+                                await api.detachWebsiteDomain(website.id);
+                              }, 'Primary domain detachment queued.')
                             }
-                            className="text-red-600"
+                            className="min-h-[36px] px-3 py-1 text-xs text-red-600 border border-red-200 rounded-md"
                           >
                             Remove
                           </button>
                         </div>
                       </div>
-                    ))}
+                    ) : (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void run(async () => {
+                            await api.attachWebsiteDomain(website.id, domainInput);
+                            setDomainInput('');
+                          }, 'Primary website domain attached.');
+                        }}
+                        className="flex gap-2"
+                      >
+                        <input
+                          type="text"
+                          required
+                          value={domainInput}
+                          onChange={(e) => setDomainInput(e.target.value)}
+                          placeholder="www.yourcompany.com"
+                          className="flex-1 min-h-[40px] px-3 py-1.5 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                        />
+                        <button
+                          type="submit"
+                          className="min-h-[40px] px-3 py-1.5 text-xs font-medium text-white bg-emerald-700 rounded-lg whitespace-nowrap"
+                        >
+                          Attach
+                        </button>
+                      </form>
+                    )}
+                  </div>
+
+                  <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
+                    <h4 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      Domain Aliases ({website.domainAliases.length}/20)
+                    </h4>
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void run(async () => {
+                          await api.addWebsiteAlias(website.id, aliasInput);
+                          setAliasInput('');
+                        }, 'Added domain alias.');
+                      }}
+                      className="flex gap-2"
+                    >
+                      <input
+                        type="text"
+                        required
+                        value={aliasInput}
+                        onChange={(e) => setAliasInput(e.target.value)}
+                        placeholder="eu.yourcompany.com"
+                        className="flex-1 min-h-[40px] px-3 py-1.5 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                      />
+                      <button
+                        type="submit"
+                        className="min-h-[40px] px-3 py-1.5 text-xs font-medium text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-700 rounded-lg whitespace-nowrap"
+                      >
+                        Add Alias
+                      </button>
+                    </form>
+
+                    <div className="space-y-2">
+                      {website.domainAliases.map((alias) => (
+                        <div
+                          key={alias.id}
+                          className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-mono text-slate-800 dark:text-slate-200 truncate">
+                              {alias.domain}
+                            </div>
+                            <StatusText status={alias.status} />
+                          </div>
+                          <div className="flex items-center gap-3">
+                            {alias.status === 'pending' && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void run(async () => {
+                                    await api.verifyWebsiteAlias(website.id, alias.id);
+                                  }, 'Alias verified and queued.')
+                                }
+                                className="text-emerald-700 dark:text-emerald-400 font-medium"
+                              >
+                                Verify
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void run(async () => {
+                                  await api.removeWebsiteAlias(website.id, alias.id);
+                                }, 'Alias removed.')
+                              }
+                              className="text-red-600"
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 </div>
-              </div>
-            )}
-          </div>
-
-          {/* Right Live Multi-Page Preview */}
-          <div className="xl:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-            <div className="flex items-center justify-between px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
-              <div className="flex items-center gap-2 text-xs text-slate-500 font-mono truncate">
-                <Globe className="w-3.5 h-3.5 shrink-0" />
-                <span>https://{website.customDomain || website.hostname}/{activePage?.slug === 'home' ? '' : activePage?.slug}</span>
-              </div>
-              <span className="text-xs text-slate-400 whitespace-nowrap">Live Preview</span>
+              )}
             </div>
 
-            <div className="bg-white text-slate-900 min-h-[540px]">
-              {/* Rendered site header */}
-              <div className="flex items-center justify-between gap-6 px-8 py-4 border-b border-slate-200">
-                <div className="font-display font-bold text-base tracking-tight whitespace-nowrap">
-                  {title || website.title}
+            {/* Right Live Multi-Page Preview */}
+            <div
+              className={`xl:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden ${
+                mobilePane === 'preview' ? 'block' : 'hidden xl:block'
+              }`}
+            >
+              <div className="flex items-center justify-between px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
+                <div className="flex items-center gap-2 text-xs text-slate-500 font-mono truncate">
+                  <Globe className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">
+                    https://{website.customDomain || website.hostname}/
+                    {activePage?.slug === 'home' ? '' : activePage?.slug}
+                  </span>
                 </div>
-                <div className="flex items-center gap-5 overflow-x-auto">
-                  {pages.map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => setActivePageId(p.id)}
-                      className={`text-xs font-medium whitespace-nowrap ${
-                        p.id === activePage?.id
-                          ? 'text-slate-950 underline underline-offset-4'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      {p.title}
-                    </button>
-                  ))}
-                </div>
-                <span
-                  className="px-3 py-1.5 text-xs font-medium text-white rounded-md whitespace-nowrap shrink-0"
-                  style={{ backgroundColor: accentColor }}
-                >
-                  ERP Portal
-                </span>
+                <span className="text-xs text-slate-400 whitespace-nowrap">Live Preview</span>
               </div>
 
-              {/* Rendered site blocks */}
-              <div className="divide-y divide-slate-100">
-                {activePage?.blocks.map((blk) => (
-                  <section key={blk.id} className="px-8 py-10">
-                    {blk.eyebrow && (
-                      <p
-                        className="text-xs font-semibold mb-2"
-                        style={{ color: accentColor }}
+              <div className="bg-white text-slate-900 min-h-[540px]">
+                <div className="flex flex-wrap items-center justify-between gap-4 px-5 sm:px-8 py-4 border-b border-slate-200">
+                  <div className="font-display font-bold text-base tracking-tight whitespace-nowrap">
+                    {title || website.title}
+                  </div>
+                  <div className="flex items-center gap-4 overflow-x-auto">
+                    {pages.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => setActivePageId(p.id)}
+                        className={`text-xs font-medium whitespace-nowrap ${
+                          p.id === activePage?.id
+                            ? 'text-slate-950 underline underline-offset-4'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
                       >
-                        {blk.eyebrow}
-                      </p>
-                    )}
-                    <h3
-                      className={`font-display font-semibold text-slate-900 text-balance ${
-                        blk.type === 'hero' ? 'text-2xl max-w-xl' : 'text-lg'
-                      }`}
-                    >
-                      {blk.heading}
-                    </h3>
-                    {blk.body && (
-                      <p className="mt-2.5 text-sm text-slate-600 max-w-2xl leading-relaxed">
-                        {blk.body}
-                      </p>
-                    )}
-                    {blk.items.length > 0 && (
-                      <div className="mt-6 grid grid-cols-1 sm:grid-cols-3 gap-4">
-                        {blk.items.map((item, idx) => (
-                          <div
-                            key={idx}
-                            className="p-4 rounded-lg bg-slate-50 border border-slate-200"
-                          >
-                            <div className="text-sm font-semibold text-slate-900">
-                              {item.title}
+                        {p.title}
+                      </button>
+                    ))}
+                  </div>
+                  <span
+                    className="px-3 py-1.5 text-xs font-medium text-white rounded-md whitespace-nowrap shrink-0"
+                    style={{ backgroundColor: accentColor }}
+                  >
+                    ERP Portal
+                  </span>
+                </div>
+
+                <div className="divide-y divide-slate-100">
+                  {activePage?.blocks.map((blk) => (
+                    <section key={blk.id} className="px-5 sm:px-8 py-8 sm:py-10">
+                      {blk.eyebrow && (
+                        <p className="text-xs font-semibold mb-2" style={{ color: accentColor }}>
+                          {blk.eyebrow}
+                        </p>
+                      )}
+                      <h3
+                        className={`font-display font-semibold text-slate-900 text-balance ${
+                          blk.type === 'hero' ? 'text-xl sm:text-2xl max-w-xl' : 'text-lg'
+                        }`}
+                      >
+                        {blk.heading}
+                      </h3>
+                      {blk.body && (
+                        <p className="mt-2.5 text-sm text-slate-600 max-w-2xl leading-relaxed">
+                          {blk.body}
+                        </p>
+                      )}
+                      {blk.items.length > 0 && (
+                        <div className="mt-6 grid grid-cols-1 sm:grid-cols-3 gap-4">
+                          {blk.items.map((item, idx) => (
+                            <div
+                              key={idx}
+                              className="p-4 rounded-lg bg-slate-50 border border-slate-200"
+                            >
+                              <div className="text-sm font-semibold text-slate-900">
+                                {item.title}
+                              </div>
+                              {item.body && (
+                                <p className="text-xs text-slate-600 mt-1">{item.body}</p>
+                              )}
+                              {item.meta && (
+                                <p className="text-xs text-slate-500 mt-2 font-mono">
+                                  {item.meta}
+                                </p>
+                              )}
                             </div>
-                            {item.body && (
-                              <p className="text-xs text-slate-600 mt-1">{item.body}</p>
-                            )}
-                            {item.meta && (
-                              <p className="text-xs text-slate-500 mt-2 font-mono">
-                                {item.meta}
-                              </p>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                    {blk.ctaLabel && (
-                      <div className="mt-5">
-                        <span
-                          className="inline-block px-4 py-2 text-xs font-medium text-white rounded-lg"
-                          style={{ backgroundColor: accentColor }}
-                        >
-                          {blk.ctaLabel}
-                        </span>
-                      </div>
-                    )}
-                  </section>
-                ))}
+                          ))}
+                        </div>
+                      )}
+                      {blk.ctaLabel && (
+                        <div className="mt-5">
+                          <span
+                            className="inline-block px-4 py-2 text-xs font-medium text-white rounded-lg"
+                            style={{ backgroundColor: accentColor }}
+                          >
+                            {blk.ctaLabel}
+                          </span>
+                        </div>
+                      )}
+                    </section>
+                  ))}
+                </div>
               </div>
             </div>
           </div>

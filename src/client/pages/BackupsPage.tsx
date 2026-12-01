@@ -30,7 +30,6 @@ export function BackupsPage({ currentUser }: BackupsPageProps) {
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  // S3 Form
   const [automaticEnabled, setAutomaticEnabled] = useState(true);
   const [intervalHours, setIntervalHours] = useState<24 | 168>(24);
   const [s3Endpoint, setS3Endpoint] = useState('');
@@ -39,7 +38,6 @@ export function BackupsPage({ currentUser }: BackupsPageProps) {
   const [s3AccessKeyId, setS3AccessKeyId] = useState('');
   const [s3SecretAccessKey, setS3SecretAccessKey] = useState('');
 
-  // Snapshot Form
   const [snapshotLabel, setSnapshotLabel] = useState('');
   const [importJson, setImportJson] = useState('');
   const [baseDomainOverride, setBaseDomainOverride] = useState('');
@@ -141,7 +139,7 @@ export function BackupsPage({ currentUser }: BackupsPageProps) {
 
       {/* Site Backups Archive */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+        <div className="px-4 sm:px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
               Full-Site Bench Backups & Pre-Deletion Archives
@@ -155,7 +153,40 @@ export function BackupsPage({ currentUser }: BackupsPageProps) {
           </span>
         </div>
 
-        <div className="overflow-x-auto">
+        {/* Mobile Cards */}
+        <div className="md:hidden divide-y divide-slate-200 dark:divide-slate-800">
+          {siteBackups.map((b) => {
+            const totalMb = b.parts.reduce((acc, p) => acc + p.sizeBytes, 0) / (1024 * 1024);
+            return (
+              <div key={b.id} className="p-4 space-y-2.5 text-xs">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="font-mono font-medium text-slate-900 dark:text-slate-100 break-all">
+                    {b.siteName}
+                  </div>
+                  <StatusText status={b.status} />
+                </div>
+                <div className="text-slate-500 font-mono tabular-nums">
+                  {b.id} · {totalMb.toFixed(2)} MB · {new Date(b.createdAt).toLocaleDateString()}
+                </div>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {b.parts.map((part) => (
+                    <a
+                      key={part.kind}
+                      href={`/api/site-backups/${encodeURIComponent(b.id)}/files/${part.kind}`}
+                      className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 text-emerald-700 dark:text-emerald-400 font-mono"
+                    >
+                      <Download className="w-3 h-3" />
+                      {part.kind}
+                    </a>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Desktop Table */}
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-500 dark:text-slate-400">
@@ -212,8 +243,8 @@ export function BackupsPage({ currentUser }: BackupsPageProps) {
       {isAdmin && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {/* S3 Off-Host Backup Policy */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
-            <div className="flex items-center justify-between">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <CloudUpload className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
                 <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -236,17 +267,17 @@ export function BackupsPage({ currentUser }: BackupsPageProps) {
                   type="checkbox"
                   checked={automaticEnabled}
                   onChange={(e) => setAutomaticEnabled(e.target.checked)}
-                  className="w-4 h-4 accent-emerald-700"
+                  className="w-5 h-5 accent-emerald-700"
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs text-slate-500 mb-1">Cadence</label>
                   <select
                     value={intervalHours}
                     onChange={(e) => setIntervalHours(Number(e.target.value) as 24 | 168)}
-                    className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                    className="w-full min-h-[40px] px-3 py-2 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
                   >
                     <option value={24}>Daily (every 24 hours)</option>
                     <option value={168}>Weekly (every 7 days)</option>
@@ -259,12 +290,12 @@ export function BackupsPage({ currentUser }: BackupsPageProps) {
                     value={s3Region}
                     onChange={(e) => setS3Region(e.target.value)}
                     placeholder="eu-central-1"
-                    className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                    className="w-full min-h-[40px] px-3 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
                   />
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs text-slate-500 mb-1">S3 Endpoint</label>
                   <input
@@ -272,7 +303,7 @@ export function BackupsPage({ currentUser }: BackupsPageProps) {
                     value={s3Endpoint}
                     onChange={(e) => setS3Endpoint(e.target.value)}
                     placeholder="https://s3.eu-central-1.amazonaws.com"
-                    className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                    className="w-full min-h-[40px] px-3 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
                   />
                 </div>
                 <div>
@@ -282,31 +313,31 @@ export function BackupsPage({ currentUser }: BackupsPageProps) {
                     value={s3Bucket}
                     onChange={(e) => setS3Bucket(e.target.value)}
                     placeholder="erpnext-platform-archives"
-                    className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                    className="w-full min-h-[40px] px-3 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
                   />
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <input
                   type="text"
                   value={s3AccessKeyId}
                   onChange={(e) => setS3AccessKeyId(e.target.value)}
                   placeholder="Rotate S3 Access Key ID (optional)"
-                  className="px-3 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                  className="min-h-[40px] px-3 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
                 />
                 <input
                   type="password"
                   value={s3SecretAccessKey}
                   onChange={(e) => setS3SecretAccessKey(e.target.value)}
                   placeholder="Rotate S3 Secret Key (optional)"
-                  className="px-3 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                  className="min-h-[40px] px-3 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
                 />
               </div>
 
               <button
                 type="submit"
-                className="px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors"
+                className="w-full sm:w-auto min-h-[44px] px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors"
               >
                 Save Backup Policy
               </button>
@@ -314,8 +345,8 @@ export function BackupsPage({ currentUser }: BackupsPageProps) {
           </div>
 
           {/* Platform State Snapshots */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
-            <div className="flex items-center justify-between">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <HardDrive className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
                 <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -331,17 +362,17 @@ export function BackupsPage({ currentUser }: BackupsPageProps) {
               </a>
             </div>
 
-            <form onSubmit={handleCreateSnapshot} className="flex gap-2">
+            <form onSubmit={handleCreateSnapshot} className="flex flex-col sm:flex-row gap-2">
               <input
                 type="text"
                 value={snapshotLabel}
                 onChange={(e) => setSnapshotLabel(e.target.value)}
                 placeholder="Snapshot label (e.g. Pre-upgrade v2.0)"
-                className="flex-1 px-3 py-2 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                className="flex-1 min-h-[40px] px-3 py-2 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
               />
               <button
                 type="submit"
-                className="inline-flex items-center gap-1 px-3.5 py-2 text-xs font-medium text-white bg-slate-900 dark:bg-slate-100 dark:text-slate-900 rounded-lg whitespace-nowrap"
+                className="min-h-[40px] inline-flex items-center justify-center gap-1 px-3.5 py-2 text-xs font-medium text-white bg-slate-900 dark:bg-slate-100 dark:text-slate-900 rounded-lg whitespace-nowrap"
               >
                 <Plus className="w-3.5 h-3.5" />
                 Save Snapshot
@@ -352,10 +383,10 @@ export function BackupsPage({ currentUser }: BackupsPageProps) {
               {snapshots.map((snap) => (
                 <div
                   key={snap.id}
-                  className="flex items-center justify-between p-3 text-xs"
+                  className="flex items-center justify-between gap-2 p-3 text-xs"
                 >
-                  <div>
-                    <div className="font-medium text-slate-900 dark:text-slate-100">
+                  <div className="min-w-0">
+                    <div className="font-medium text-slate-900 dark:text-slate-100 truncate">
                       {snap.label || snap.id}
                     </div>
                     <div className="text-slate-500 font-mono tabular-nums mt-0.5">
@@ -363,13 +394,13 @@ export function BackupsPage({ currentUser }: BackupsPageProps) {
                       {new Date(snap.createdAt).toLocaleDateString()}
                     </div>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1 shrink-0">
                     <a
                       href={`/api/admin/backup/${encodeURIComponent(snap.id)}/download`}
-                      className="p-1.5 text-slate-500 hover:text-emerald-700"
+                      className="p-2 text-slate-500 hover:text-emerald-700"
                       aria-label="Download snapshot"
                     >
-                      <Download className="w-3.5 h-3.5" />
+                      <Download className="w-4 h-4" />
                     </a>
                     <button
                       type="button"
@@ -377,10 +408,10 @@ export function BackupsPage({ currentUser }: BackupsPageProps) {
                         await api.deleteSnapshot(snap.id);
                         await loadAll();
                       }}
-                      className="p-1.5 text-slate-400 hover:text-red-600"
+                      className="p-2 text-slate-400 hover:text-red-600"
                       aria-label="Delete snapshot"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      <Trash2 className="w-4 h-4" />
                     </button>
                   </div>
                 </div>
@@ -407,14 +438,14 @@ export function BackupsPage({ currentUser }: BackupsPageProps) {
                   type="text"
                   value={baseDomainOverride}
                   onChange={(e) => setBaseDomainOverride(e.target.value)}
-                  placeholder="Optional base-domain override (e.g. staging.erp.io)"
-                  className="flex-1 px-3 py-1.5 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                  placeholder="Optional base-domain override"
+                  className="flex-1 min-h-[40px] px-3 py-1.5 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
                 />
                 <button
                   type="button"
                   disabled={!importJson.trim()}
                   onClick={() => void handleImport(true)}
-                  className="px-3 py-1.5 text-xs font-medium border border-slate-300 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 whitespace-nowrap"
+                  className="min-h-[40px] px-3 py-1.5 text-xs font-medium border border-slate-300 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 whitespace-nowrap"
                 >
                   Dry Run
                 </button>
@@ -422,7 +453,7 @@ export function BackupsPage({ currentUser }: BackupsPageProps) {
                   type="button"
                   disabled={!importJson.trim()}
                   onClick={() => void handleImport(false)}
-                  className="px-3 py-1.5 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg disabled:opacity-40 whitespace-nowrap"
+                  className="min-h-[40px] px-3 py-1.5 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg disabled:opacity-40 whitespace-nowrap"
                 >
                   Import & Merge
                 </button>

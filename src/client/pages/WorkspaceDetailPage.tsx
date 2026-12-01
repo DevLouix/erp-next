@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Check,
   Copy,
+  Cpu,
   DatabaseBackup,
   Download,
   Eye,
@@ -10,13 +11,26 @@ import {
   Globe,
   KeyRound,
   LayoutTemplate,
+  PackagePlus,
   RefreshCw,
   RotateCcw,
   StopCircle,
   Trash2,
 } from 'lucide-react';
-import type { Instance, ProvisioningJob, SiteBackup, Website } from '../../shared/types.js';
-import { evaluatePasswordStrength, generateStrongPassword } from '../../shared/validation.js';
+import type {
+  ErpAppId,
+  Instance,
+  ProvisioningJob,
+  ScalingTier,
+  SiteBackup,
+  Website,
+} from '../../shared/types.js';
+import {
+  ERP_APP_CATALOG,
+  evaluatePasswordStrength,
+  generateStrongPassword,
+  SCALING_TIER_SPECS,
+} from '../../shared/validation.js';
 import { api, ApiClientError } from '../api.js';
 import { StatusText } from '../components/StatusText.js';
 
@@ -27,7 +41,7 @@ interface WorkspaceDetailPageProps {
   onDeleted: () => void;
 }
 
-type DetailTab = 'overview' | 'credentials' | 'domain' | 'backups';
+type DetailTab = 'overview' | 'apps' | 'credentials' | 'domain' | 'backups';
 
 const LIFECYCLE_STEPS = ['queued', 'provisioning', 'installing', 'configuring', 'ready'] as const;
 
@@ -40,26 +54,20 @@ export function WorkspaceDetailPage({
   const [tab, setTab] = useState<DetailTab>('overview');
   const [instance, setInstance] = useState<Instance | null>(null);
   const [latestJob, setLatestJob] = useState<ProvisioningJob | null>(null);
+  const [jobs, setJobs] = useState<ProvisioningJob[]>([]);
   const [website, setWebsite] = useState<Website | null>(null);
   const [backups, setBackups] = useState<SiteBackup[]>([]);
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  // Rename state
   const [renameValue, setRenameValue] = useState('');
-
-  // Credentials state
   const [revealed, setRevealed] = useState<{ username: string; password: string } | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showNewPassword, setShowNewPassword] = useState(false);
-
-  // Domain state
   const [domainInput, setDomainInput] = useState('');
-
-  // Restore / Delete confirmation state
   const [restoreTargetId, setRestoreTargetId] = useState<string | null>(null);
   const [restoreConfirmHost, setRestoreConfirmHost] = useState('');
   const [deleteConfirmHost, setDeleteConfirmHost] = useState('');
@@ -69,6 +77,7 @@ export function WorkspaceDetailPage({
       const data = await api.getInstanceDetail(instanceId);
       setInstance(data.instance);
       setLatestJob(data.latestJob);
+      setJobs(data.jobs);
       setWebsite(data.website);
       setBackups(data.backups);
       setRenameValue((prev) => prev || data.instance.companyName);
@@ -112,7 +121,7 @@ export function WorkspaceDetailPage({
         <button
           type="button"
           onClick={onBack}
-          className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100"
+          className="inline-flex items-center gap-1.5 min-h-[44px] text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100"
         >
           <ArrowLeft className="w-3.5 h-3.5" />
           Back to Workspaces
@@ -126,27 +135,31 @@ export function WorkspaceDetailPage({
   const activeStepIndex = LIFECYCLE_STEPS.indexOf(
     instance.status as (typeof LIFECYCLE_STEPS)[number],
   );
+  const storagePct = Math.min(
+    100,
+    Math.round((instance.resources.storageUsedGb / instance.resources.storageQuotaGb) * 100),
+  );
 
   return (
     <div className="space-y-6">
-      {/* Top workspace summary header */}
+      {/* Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
+        <div className="min-w-0">
           <button
             type="button"
             onClick={onBack}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 mb-2"
+            className="inline-flex items-center gap-1.5 min-h-[36px] text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 mb-1"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
             All Workspaces
           </button>
           <div className="flex flex-wrap items-center gap-3">
-            <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100">
+            <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100 truncate">
               {instance.companyName}
             </h2>
             <StatusText status={instance.status} />
           </div>
-          <p className="text-xs text-slate-500 dark:text-slate-400 font-mono mt-1">
+          <p className="text-xs text-slate-500 dark:text-slate-400 font-mono mt-1 break-all">
             {instance.hostname}
             {instance.customDomain ? ` · ${instance.customDomain} (${instance.customDomainStatus})` : ''}
           </p>
@@ -157,7 +170,7 @@ export function WorkspaceDetailPage({
             <button
               type="button"
               onClick={() => onOpenWebsiteBuilder(instance.id)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
             >
               <LayoutTemplate className="w-3.5 h-3.5" />
               {website ? 'Open Website Builder' : 'Attach Website'}
@@ -175,7 +188,7 @@ export function WorkspaceDetailPage({
                   'Provisioning stopped.',
                 )
               }
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 rounded-lg hover:bg-red-100 transition-colors whitespace-nowrap shrink-0"
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 rounded-lg hover:bg-red-100 transition-colors whitespace-nowrap shrink-0"
             >
               <StopCircle className="w-3.5 h-3.5" />
               Stop Provisioning
@@ -193,7 +206,7 @@ export function WorkspaceDetailPage({
                   'Provisioning re-queued for clean Bench run.',
                 )
               }
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               <RefreshCw className="w-3.5 h-3.5" />
               Retry Provisioning
@@ -213,11 +226,12 @@ export function WorkspaceDetailPage({
         </div>
       )}
 
-      {/* Segmented Workspace Tabs */}
-      <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg w-fit overflow-x-auto max-w-full">
+      {/* Segmented Workspace Tabs (Mobile scrollable) */}
+      <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg overflow-x-auto max-w-full">
         {(
           [
-            ['overview', 'Overview & Lifecycle'],
+            ['overview', 'Overview & Jobs'],
+            ['apps', `Apps & Scaling (${instance.installedApps.length})`],
             ['credentials', 'Credentials Vault'],
             ['domain', 'Custom Domain'],
             ['backups', `Backups (${backups.length})`],
@@ -227,7 +241,7 @@ export function WorkspaceDetailPage({
             key={key}
             type="button"
             onClick={() => setTab(key)}
-            className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+            className={`min-h-[38px] px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
               tab === key
                 ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
@@ -238,20 +252,18 @@ export function WorkspaceDetailPage({
         ))}
       </div>
 
-      {/* Tab Content */}
       {tab === 'overview' && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 space-y-6">
             {/* Provisioning State Stepper */}
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6">
-              <div className="flex items-center justify-between mb-4">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
                 <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                   Frappe Bench Lifecycle
                 </h3>
                 {latestJob && (
                   <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-                    Job {latestJob.id} · {latestJob.type} · attempt {latestJob.attempts}/
-                    {latestJob.maxAttempts}
+                    {latestJob.id} · {latestJob.type} · {latestJob.attempts}/{latestJob.maxAttempts}
                   </span>
                 )}
               </div>
@@ -271,7 +283,7 @@ export function WorkspaceDetailPage({
                               : 'bg-slate-200 dark:bg-slate-800'
                         }`}
                       />
-                      <p className="text-xs capitalize text-slate-600 dark:text-slate-400 truncate">
+                      <p className="text-[11px] sm:text-xs capitalize text-slate-600 dark:text-slate-400 truncate">
                         {step}
                       </p>
                     </div>
@@ -286,8 +298,8 @@ export function WorkspaceDetailPage({
               )}
             </div>
 
-            {/* Display Name & Metadata */}
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
+            {/* Workspace Rename */}
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-4">
               <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                 Workspace Identity
               </h3>
@@ -307,11 +319,11 @@ export function WorkspaceDetailPage({
                   maxLength={100}
                   value={renameValue}
                   onChange={(e) => setRenameValue(e.target.value)}
-                  className="flex-1 px-3 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                  className="flex-1 min-h-[40px] px-3 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
                 />
                 <button
                   type="submit"
-                  className="px-4 py-2 text-xs font-medium text-white bg-slate-900 dark:bg-slate-100 dark:text-slate-900 rounded-lg hover:opacity-90 transition-opacity whitespace-nowrap shrink-0"
+                  className="min-h-[40px] px-4 py-2 text-xs font-medium text-white bg-slate-900 dark:bg-slate-100 dark:text-slate-900 rounded-lg hover:opacity-90 transition-opacity whitespace-nowrap shrink-0"
                 >
                   Update Display Name
                 </button>
@@ -320,10 +332,52 @@ export function WorkspaceDetailPage({
                 Renaming updates the control plane label only; the Frappe site name ({instance.siteName}) remains immutable to preserve database integrity.
               </p>
             </div>
+
+            {/* Job Execution History */}
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+              <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Worker Job History ({jobs.length})
+                </h3>
+                <span className="text-xs text-slate-500 font-mono">Strategy Queue</span>
+              </div>
+              {jobs.length === 0 ? (
+                <div className="p-6 text-center text-xs text-slate-500">
+                  No jobs executed in this runtime session yet.
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {jobs.slice(0, 8).map((j) => (
+                    <div
+                      key={j.id}
+                      className="px-5 py-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+                    >
+                      <div>
+                        <span className="font-mono font-medium text-slate-900 dark:text-slate-100">
+                          {j.type}
+                        </span>
+                        {j.appId && (
+                          <span className="text-slate-500 font-mono"> ({j.appId})</span>
+                        )}
+                        <div className="text-slate-500 font-mono tabular-nums mt-0.5">
+                          {j.id} · attempt {j.attempts}/{j.maxAttempts}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <StatusText status={j.status} />
+                        <span className="text-slate-400 font-mono tabular-nums">
+                          {new Date(j.updatedAt).toLocaleTimeString()}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
 
           {/* Safe Deletion Zone */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4 h-fit">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-4 h-fit">
             <div className="flex items-center gap-2 text-red-700 dark:text-red-400">
               <Trash2 className="w-4 h-4" />
               <h3 className="text-sm font-semibold">Decommission Workspace</h3>
@@ -343,20 +397,20 @@ export function WorkspaceDetailPage({
             >
               <div>
                 <label className="block text-xs text-slate-600 dark:text-slate-400 mb-1">
-                  Type <span className="font-mono text-slate-900 dark:text-slate-100">{instance.hostname}</span> to confirm
+                  Type <span className="font-mono text-slate-900 dark:text-slate-100 break-all">{instance.hostname}</span> to confirm
                 </label>
                 <input
                   type="text"
                   value={deleteConfirmHost}
                   onChange={(e) => setDeleteConfirmHost(e.target.value)}
                   placeholder={instance.hostname}
-                  className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                  className="w-full min-h-[40px] px-3 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
                 />
               </div>
               <button
                 type="submit"
                 disabled={deleteConfirmHost.trim() !== instance.hostname}
-                className="w-full px-4 py-2 text-xs font-medium text-white bg-red-600 hover:bg-red-700 disabled:opacity-40 rounded-lg transition-colors whitespace-nowrap"
+                className="w-full min-h-[44px] px-4 py-2 text-xs font-medium text-white bg-red-600 hover:bg-red-700 disabled:opacity-40 rounded-lg transition-colors whitespace-nowrap"
               >
                 Queue Permanent Deletion
               </button>
@@ -365,9 +419,138 @@ export function WorkspaceDetailPage({
         </div>
       )}
 
+      {tab === 'apps' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          {/* Compute & Storage Scaling */}
+          <div className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-5 h-fit">
+            <div className="flex items-center gap-2">
+              <Cpu className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Compute & Database Scaling Tier
+              </h3>
+            </div>
+
+            <div className="space-y-2 p-4 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-slate-500">NVMe Storage Usage</span>
+                <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                  {instance.resources.storageUsedGb} / {instance.resources.storageQuotaGb} GB ({storagePct}%)
+                </span>
+              </div>
+              <div className="h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                <div
+                  className="h-full bg-emerald-600 transition-all"
+                  style={{ width: `${storagePct}%` }}
+                />
+              </div>
+              <div className="flex items-center justify-between text-xs text-slate-500 pt-1 font-mono tabular-nums">
+                <span>Gunicorn Workers: {instance.resources.workers}</span>
+                <span>MariaDB Pool: {instance.resources.maxConnections}</span>
+              </div>
+            </div>
+
+            <div className="space-y-2.5">
+              {(Object.keys(SCALING_TIER_SPECS) as ScalingTier[]).map((tierKey) => {
+                const spec = SCALING_TIER_SPECS[tierKey];
+                const active = instance.resources.tier === tierKey;
+                return (
+                  <button
+                    key={tierKey}
+                    type="button"
+                    onClick={() =>
+                      void runAction(async () => {
+                        await api.updateScaling(instance.id, tierKey);
+                      }, `Workspace scaled to ${spec.label} tier.`)
+                    }
+                    className={`w-full min-h-[56px] p-3.5 rounded-xl border text-left transition-colors flex items-center justify-between gap-3 ${
+                      active
+                        ? 'border-emerald-600 bg-emerald-50/70 dark:bg-emerald-950/30'
+                        : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                    }`}
+                  >
+                    <div>
+                      <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        {spec.label} Tier
+                      </div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 font-mono">
+                        {spec.summary}
+                      </div>
+                    </div>
+                    <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
+                      {active ? 'Active' : 'Select'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Frappe ERP App Marketplace */}
+          <div className="lg:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <PackagePlus className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Frappe & ERPNext App Modules
+                </h3>
+              </div>
+              <span className="text-xs text-slate-500 tabular-nums">
+                {instance.installedApps.length} installed
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {ERP_APP_CATALOG.map((app) => {
+                const installed = instance.installedApps.includes(app.id as ErpAppId);
+                return (
+                  <div
+                    key={app.id}
+                    className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 flex flex-col justify-between gap-3"
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                          {app.name}
+                        </span>
+                        <span className="text-[11px] font-mono text-slate-400">
+                          {app.category}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5 leading-relaxed">
+                        {app.description}
+                      </p>
+                    </div>
+
+                    {installed ? (
+                      <div className="text-xs font-medium text-emerald-700 dark:text-emerald-400 flex items-center gap-1.5">
+                        <Check className="w-3.5 h-3.5" />
+                        Installed on Bench site
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={instance.status !== 'ready'}
+                        onClick={() =>
+                          void runAction(async () => {
+                            await api.installApp(instance.id, app.id as ErpAppId);
+                          }, `Queued installation of ${app.name}.`)
+                        }
+                        className="w-full min-h-[40px] px-3 py-1.5 text-xs font-medium text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 transition-colors"
+                      >
+                        Install App
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
       {tab === 'credentials' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-4">
             <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
               Encrypted Administrator Vault
             </h3>
@@ -377,35 +560,43 @@ export function WorkspaceDetailPage({
 
             {revealed ? (
               <div className="space-y-3 p-4 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-                <div className="flex items-center justify-between">
-                  <div>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
                     <div className="text-xs text-slate-500 dark:text-slate-400">Username</div>
-                    <div className="text-sm font-mono text-slate-900 dark:text-slate-100">
+                    <div className="text-sm font-mono text-slate-900 dark:text-slate-100 truncate">
                       {revealed.username}
                     </div>
                   </div>
                   <button
                     type="button"
                     onClick={() => void copyText('user', revealed.username)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs border border-slate-200 dark:border-slate-700 rounded-md hover:bg-white dark:hover:bg-slate-800"
+                    className="min-h-[38px] inline-flex items-center gap-1 px-3 py-1 text-xs border border-slate-200 dark:border-slate-700 rounded-md hover:bg-white dark:hover:bg-slate-800 shrink-0"
                   >
-                    {copiedField === 'user' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copiedField === 'user' ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
                     Copy
                   </button>
                 </div>
-                <div className="flex items-center justify-between pt-2 border-t border-slate-200 dark:border-slate-800">
-                  <div>
+                <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                  <div className="min-w-0">
                     <div className="text-xs text-slate-500 dark:text-slate-400">Password</div>
-                    <div className="text-sm font-mono text-slate-900 dark:text-slate-100">
+                    <div className="text-sm font-mono text-slate-900 dark:text-slate-100 break-all">
                       {revealed.password}
                     </div>
                   </div>
                   <button
                     type="button"
                     onClick={() => void copyText('pw', revealed.password)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs border border-slate-200 dark:border-slate-700 rounded-md hover:bg-white dark:hover:bg-slate-800"
+                    className="min-h-[38px] inline-flex items-center gap-1 px-3 py-1 text-xs border border-slate-200 dark:border-slate-700 rounded-md hover:bg-white dark:hover:bg-slate-800 shrink-0"
                   >
-                    {copiedField === 'pw' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copiedField === 'pw' ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
                     Copy
                   </button>
                 </div>
@@ -420,14 +611,14 @@ export function WorkspaceDetailPage({
                     setRevealed(res.credentials);
                   }, 'Decrypted Administrator credentials loaded.')
                 }
-                className="px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
+                className="min-h-[44px] px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
               >
                 Reveal Saved Administrator Login
               </button>
             )}
           </div>
 
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                 Rotate Administrator Password
@@ -440,7 +631,7 @@ export function WorkspaceDetailPage({
                   setConfirmPassword(pw);
                   setShowNewPassword(true);
                 }}
-                className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:underline"
+                className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:underline min-h-[36px]"
               >
                 <KeyRound className="w-3.5 h-3.5" />
                 Generate
@@ -469,12 +660,12 @@ export function WorkspaceDetailPage({
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
                   placeholder="New password (min 12 chars)"
-                  className="w-full pr-10 pl-3 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                  className="w-full min-h-[40px] pr-10 pl-3 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
                 />
                 <button
                   type="button"
                   onClick={() => setShowNewPassword((v) => !v)}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 p-1"
                 >
                   {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
@@ -489,12 +680,12 @@ export function WorkspaceDetailPage({
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 placeholder="Confirm new password"
-                className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                className="w-full min-h-[40px] px-3 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
               />
               <button
                 type="submit"
                 disabled={instance.status !== 'ready' || !strength.valid}
-                className="px-4 py-2 text-xs font-medium text-white bg-slate-900 dark:bg-slate-100 dark:text-slate-900 disabled:opacity-40 rounded-lg transition-opacity whitespace-nowrap"
+                className="min-h-[44px] px-4 py-2 text-xs font-medium text-white bg-slate-900 dark:bg-slate-100 dark:text-slate-900 disabled:opacity-40 rounded-lg transition-opacity whitespace-nowrap"
               >
                 Queue Credential Rotation
               </button>
@@ -504,7 +695,7 @@ export function WorkspaceDetailPage({
       )}
 
       {tab === 'domain' && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5 max-w-2xl">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-5 max-w-2xl">
           <div className="flex items-center gap-2">
             <Globe className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
             <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -515,25 +706,25 @@ export function WorkspaceDetailPage({
           {instance.customDomain ? (
             <div className="space-y-4">
               <div className="p-4 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="font-mono text-sm text-slate-900 dark:text-slate-100">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-mono text-sm text-slate-900 dark:text-slate-100 break-all">
                     {instance.customDomain}
                   </span>
                   <StatusText status={instance.customDomainStatus ?? 'pending'} />
                 </div>
                 {instance.customDomainVerificationToken && (
                   <div className="text-xs text-slate-600 dark:text-slate-400 space-y-1 pt-2 border-t border-slate-200 dark:border-slate-800">
-                    <div>
+                    <div className="break-all">
                       DNS TXT Record: <span className="font-mono">_erpnext-verify.{instance.customDomain}</span>
                     </div>
-                    <div className="font-mono text-slate-900 dark:text-slate-200">
+                    <div className="font-mono text-slate-900 dark:text-slate-200 break-all">
                       {instance.customDomainVerificationToken}
                     </div>
                   </div>
                 )}
               </div>
 
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-3">
                 {instance.customDomainStatus === 'pending' && (
                   <button
                     type="button"
@@ -542,7 +733,7 @@ export function WorkspaceDetailPage({
                         await api.verifyInstanceDomain(instance.id);
                       }, 'DNS verified and TLS ingress queued.')
                     }
-                    className="px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap"
+                    className="min-h-[44px] px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap"
                   >
                     Verify DNS & Enable TLS
                   </button>
@@ -554,7 +745,7 @@ export function WorkspaceDetailPage({
                       await api.detachInstanceDomain(instance.id);
                     }, 'Custom domain removal queued.')
                   }
-                  className="px-4 py-2 text-xs font-medium text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900 rounded-lg hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors whitespace-nowrap"
+                  className="min-h-[44px] px-4 py-2 text-xs font-medium text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900 rounded-lg hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors whitespace-nowrap"
                 >
                   Detach Domain
                 </button>
@@ -577,12 +768,12 @@ export function WorkspaceDetailPage({
                 value={domainInput}
                 onChange={(e) => setDomainInput(e.target.value)}
                 placeholder="erp.yourcompany.com"
-                className="flex-1 px-3 py-2 text-sm font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                className="flex-1 min-h-[44px] px-3 py-2 text-sm font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
               />
               <button
                 type="submit"
                 disabled={instance.status !== 'ready'}
-                className="px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-40 rounded-lg transition-colors whitespace-nowrap"
+                className="min-h-[44px] px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-40 rounded-lg transition-colors whitespace-nowrap"
               >
                 Attach Domain
               </button>
@@ -593,7 +784,7 @@ export function WorkspaceDetailPage({
 
       {tab === 'backups' && (
         <div className="space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                 Full Bench Backups & Rollback-Safe Restore
@@ -610,7 +801,7 @@ export function WorkspaceDetailPage({
                   await api.requestSiteBackup(instance.id);
                 }, 'Full Bench site backup queued.')
               }
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-40 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-40 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               <DatabaseBackup className="w-3.5 h-3.5" />
               Run Site Backup Now
@@ -624,9 +815,9 @@ export function WorkspaceDetailPage({
               </div>
             ) : (
               backups.map((b) => (
-                <div key={b.id} className="p-5 space-y-3">
+                <div key={b.id} className="p-4 sm:p-5 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex items-center gap-3">
+                    <div className="flex flex-wrap items-center gap-2.5">
                       <span className="font-mono text-xs text-slate-900 dark:text-slate-100">
                         {b.id}
                       </span>
@@ -642,7 +833,7 @@ export function WorkspaceDetailPage({
                           setRestoreTargetId(b.id === restoreTargetId ? null : b.id);
                           setRestoreConfirmHost('');
                         }}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                        className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
                       >
                         <RotateCcw className="w-3.5 h-3.5" />
                         Restore
@@ -656,7 +847,7 @@ export function WorkspaceDetailPage({
                         <a
                           key={part.kind}
                           href={`/api/site-backups/${encodeURIComponent(b.id)}/files/${part.kind}`}
-                          className="flex items-center justify-between px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 hover:border-emerald-600 transition-colors text-xs"
+                          className="min-h-[44px] flex items-center justify-between px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 hover:border-emerald-600 transition-colors text-xs"
                         >
                           <div>
                             <div className="font-medium text-slate-800 dark:text-slate-200">
@@ -690,12 +881,12 @@ export function WorkspaceDetailPage({
                         value={restoreConfirmHost}
                         onChange={(e) => setRestoreConfirmHost(e.target.value)}
                         placeholder={`Type ${instance.hostname} to confirm restore`}
-                        className="flex-1 px-3 py-1.5 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                        className="flex-1 min-h-[40px] px-3 py-1.5 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
                       />
                       <button
                         type="submit"
                         disabled={restoreConfirmHost.trim() !== instance.hostname}
-                        className="px-4 py-1.5 text-xs font-medium text-white bg-amber-600 hover:bg-amber-700 disabled:opacity-40 rounded-lg whitespace-nowrap"
+                        className="min-h-[40px] px-4 py-1.5 text-xs font-medium text-white bg-amber-600 hover:bg-amber-700 disabled:opacity-40 rounded-lg whitespace-nowrap"
                       >
                         Confirm Safe Restore
                       </button>

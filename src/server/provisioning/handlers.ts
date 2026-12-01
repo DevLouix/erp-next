@@ -333,6 +333,34 @@ export class WebsiteDomainAliasHandler implements JobHandler {
   }
 }
 
+export class InstallAppHandler implements JobHandler {
+  readonly type = 'install-app' as const;
+
+  async execute(job: ProvisioningJob, instance: Instance, ctx: JobExecutionContext): Promise<void> {
+    if (!job.appId) throw new Error('Missing appId on install-app job');
+    await ctx.sleep(850);
+    if (await ctx.isCancelled(job.id)) return;
+
+    const latest = await ctx.uow.instances.findById(instance.id);
+    if (!latest) return;
+
+    if (!latest.installedApps.includes(job.appId)) {
+      await ctx.uow.instances.update(latest.id, {
+        installedApps: [...latest.installedApps, job.appId],
+      });
+    }
+
+    await ctx.eventBus.emit({
+      type: 'instance.app_installed',
+      module: 'instances',
+      targetType: 'instance',
+      targetId: instance.id,
+      summary: `Installed Frappe app "${job.appId}" on ${instance.hostname}`,
+      metadata: { appId: job.appId, siteName: instance.siteName },
+    });
+  }
+}
+
 function buildBackupParts(siteName: string, includeS3 = false): SiteBackupPart[] {
   const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
   const s3Prefix = includeS3 ? `backups/${siteName}/${stamp}` : undefined;

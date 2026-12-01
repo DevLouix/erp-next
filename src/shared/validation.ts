@@ -235,3 +235,38 @@ export const siteBackupSettingsSchema = z.object({
   s3SecretAccessKey: z.string().max(4096).optional(),
   clearS3Credentials: z.boolean().optional(),
 });
+
+export const ERP_APP_CATALOG = [
+  { id: 'erpnext', name: 'ERPNext Core', category: 'Finance & Supply Chain', description: 'Accounting, inventory, purchasing, sales, manufacturing, and projects.' },
+  { id: 'hrms', name: 'Frappe HR & Payroll', category: 'People Operations', description: 'Employee lifecycle, shift scheduling, leave approvals, and automated payroll.' },
+  { id: 'payments', name: 'Payments Gateway', category: 'Finance', description: 'Unified Stripe, Razorpay, PayPal, and SEPA payment reconciliation.' },
+  { id: 'webshop', name: 'B2B & Retail Webshop', category: 'Commerce', description: 'ERP-synced storefront catalog, shopping cart, and customer portal.' },
+  { id: 'helpdesk', name: 'Customer Helpdesk', category: 'Support', description: 'SLA-driven ticketing, email ingestion, and knowledge base.' },
+  { id: 'lms', name: 'Frappe Learning', category: 'Enablement', description: 'Internal onboarding courses, assessments, and certifications.' },
+  { id: 'insights', name: 'Frappe Insights BI', category: 'Analytics', description: 'Cross-doctype SQL query builder, executive charts, and scheduled digests.' },
+  { id: 'posawesome', name: 'POS Awesome', category: 'Retail', description: 'Offline-capable point of sale synced with warehouse stock levels.' },
+] as const;
+
+export const SCALING_TIER_SPECS = {
+  starter: { tier: 'starter', label: 'Starter', workers: 2, maxConnections: 40, storageQuotaGb: 25, summary: '2 Gunicorn workers · 25 GB NVMe' },
+  growth: { tier: 'growth', label: 'Growth', workers: 4, maxConnections: 120, storageQuotaGb: 100, summary: '4 Gunicorn workers · 100 GB NVMe' },
+  enterprise: { tier: 'enterprise', label: 'Enterprise', workers: 8, maxConnections: 300, storageQuotaGb: 500, summary: '8 Gunicorn workers · 500 GB NVMe' },
+} as const;
+
+export const installAppSchema = z.object({
+  appId: z.enum(['erpnext', 'hrms', 'payments', 'webshop', 'helpdesk', 'lms', 'insights', 'posawesome']),
+});
+
+export const updateScalingSchema = z.object({
+  tier: z.enum(['starter', 'growth', 'enterprise']),
+});
+
+export const createWebhookSchema = z.object({
+  name: z.string().trim().min(2, 'Webhook name is required').max(80),
+  url: z
+    .string()
+    .trim()
+    .url('Enter a valid HTTPS webhook endpoint')
+    .refine((v) => /^https:\/\//i.test(v), 'Webhook endpoint must use HTTPS'),
+  events: z.array(z.string().min(1)).min(1, 'Select at least one event topic'),
+});

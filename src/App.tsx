@@ -50,12 +50,20 @@ const TOAST_EVENTS = new Set([
 function parseUrlLocation(): {
   route: NavRoute;
   instanceId: string | null;
+  websiteTargetId: string | null;
   loginRequested: boolean;
   authError: string | null;
   returnTo: string | null;
 } {
   if (typeof window === 'undefined') {
-    return { route: 'workspaces', instanceId: null, loginRequested: false, authError: null, returnTo: null };
+    return {
+      route: 'workspaces',
+      instanceId: null,
+      websiteTargetId: null,
+      loginRequested: false,
+      authError: null,
+      returnTo: null,
+    };
   }
   const pathname = window.location.pathname.replace(/\/+$/, '') || '/';
   const params = new URLSearchParams(window.location.search);
@@ -63,31 +71,96 @@ function parseUrlLocation(): {
   const returnTo = params.get('returnTo');
 
   if (pathname === '/login') {
-    return { route: 'workspaces', instanceId: null, loginRequested: true, authError, returnTo };
+    return {
+      route: 'workspaces',
+      instanceId: null,
+      websiteTargetId: null,
+      loginRequested: true,
+      authError,
+      returnTo,
+    };
+  }
+  const instanceWebsiteMatch = pathname.match(/^\/(?:dashboard\/)?instances\/([^/]+)\/website$/);
+  if (instanceWebsiteMatch?.[1]) {
+    return {
+      route: 'websites',
+      instanceId: null,
+      websiteTargetId: decodeURIComponent(instanceWebsiteMatch[1]),
+      loginRequested: false,
+      authError,
+      returnTo: null,
+    };
   }
   const instanceMatch = pathname.match(/^\/(?:dashboard\/)?instances\/([^/]+)$/);
   if (instanceMatch?.[1]) {
     return {
       route: 'workspaces',
       instanceId: decodeURIComponent(instanceMatch[1]),
+      websiteTargetId: null,
+      loginRequested: false,
+      authError,
+      returnTo: null,
+    };
+  }
+  const websiteMatch = pathname.match(/^\/websites\/([^/]+)$/);
+  if (websiteMatch?.[1]) {
+    return {
+      route: 'websites',
+      instanceId: null,
+      websiteTargetId: decodeURIComponent(websiteMatch[1]),
       loginRequested: false,
       authError,
       returnTo: null,
     };
   }
   if (pathname === '/websites') {
-    return { route: 'websites', instanceId: null, loginRequested: false, authError, returnTo: null };
+    return {
+      route: 'websites',
+      instanceId: null,
+      websiteTargetId: null,
+      loginRequested: false,
+      authError,
+      returnTo: null,
+    };
   }
   if (pathname === '/backups') {
-    return { route: 'backups', instanceId: null, loginRequested: false, authError, returnTo: null };
+    return {
+      route: 'backups',
+      instanceId: null,
+      websiteTargetId: null,
+      loginRequested: false,
+      authError,
+      returnTo: null,
+    };
   }
   if (pathname === '/architecture') {
-    return { route: 'architecture', instanceId: null, loginRequested: false, authError, returnTo: null };
+    return {
+      route: 'architecture',
+      instanceId: null,
+      websiteTargetId: null,
+      loginRequested: false,
+      authError,
+      returnTo: null,
+    };
   }
   if (pathname === '/admin') {
-    return { route: 'admin', instanceId: null, loginRequested: false, authError, returnTo: null };
+    return {
+      route: 'admin',
+      instanceId: null,
+      websiteTargetId: null,
+      loginRequested: false,
+      authError,
+      returnTo: null,
+    };
   }
-  return { route: 'workspaces', instanceId: null, loginRequested: false, authError, returnTo: null };
+  return {
+    route: 'workspaces',
+    instanceId: null,
+    websiteTargetId: null,
+    loginRequested: false,
+    authError,
+    returnTo: null,
+  };
 }
 
 function buildUrlPath(route: NavRoute, instanceId: string | null): string {
@@ -101,7 +174,7 @@ export default function App() {
   const initialLoc = parseUrlLocation();
   const [route, setRoute] = useState<NavRoute>(initialLoc.route);
   const [selectedInstanceId, setSelectedInstanceId] = useState<string | null>(initialLoc.instanceId);
-  const [websiteInstanceId, setWebsiteInstanceId] = useState<string | null>(null);
+  const [websiteInstanceId, setWebsiteInstanceId] = useState<string | null>(initialLoc.websiteTargetId);
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -155,6 +228,9 @@ export default function App() {
       const parsed = parseUrlLocation();
       setRoute(parsed.route);
       setSelectedInstanceId(parsed.instanceId);
+      if (parsed.websiteTargetId) {
+        setWebsiteInstanceId(parsed.websiteTargetId);
+      }
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -186,6 +262,12 @@ export default function App() {
       }
       setInstances(instRes.instances);
       setWebsites(webRes.websites);
+      if (websiteInstanceId) {
+        const matchedWeb = webRes.websites.find((w) => w.id === websiteInstanceId);
+        if (matchedWeb) {
+          setWebsiteInstanceId(matchedWeb.instanceId);
+        }
+      }
       setAuthState('authenticated');
       if (sessionRes.user.role !== 'admin' && route === 'admin') {
         navigate('workspaces', null);

@@ -15,6 +15,7 @@ import { BackupService } from './src/server/services/backupService.js';
 import { InstanceService } from './src/server/services/instanceService.js';
 import { WebhookService } from './src/server/services/webhookService.js';
 import { WebsiteService } from './src/server/services/websiteService.js';
+import { createPublicWebsiteRouter } from './src/server/websites/publicRouter.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -115,6 +116,13 @@ async function startServer(): Promise<void> {
       backupRoot: path.join(config.BENCH_PATH, 'archived-backups'),
       encryptionKey: config.BACKUP_CREDENTIALS_ENCRYPTION_KEY,
       capabilities,
+      resolveSessionUser,
+    }),
+  );
+
+  app.use(
+    createPublicWebsiteRouter({
+      uow,
       resolveSessionUser,
     }),
   );

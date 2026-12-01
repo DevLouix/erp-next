@@ -321,3 +321,64 @@ export function createTemplatePages(templateId: WebsiteTemplateId, idFactory: ()
     })),
   }));
 }
+
+export function normalizeWebsiteBlock(raw: unknown, fallbackId = 'blk_0'): WebsiteBlock {
+  const rec = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const rawType = typeof rec.type === 'string' ? rec.type : 'hero';
+  const base = newWebsiteBlock(rawType as WebsiteBlockType, typeof rec.id === 'string' && rec.id ? rec.id : fallbackId);
+  const rawItems = Array.isArray(rec.items) ? rec.items : [];
+  return {
+    ...base,
+    id: typeof rec.id === 'string' && rec.id ? rec.id : base.id,
+    type: base.type,
+    eyebrow: typeof rec.eyebrow === 'string' ? rec.eyebrow : '',
+    heading: typeof rec.heading === 'string' ? rec.heading : base.heading,
+    body: typeof rec.body === 'string' ? rec.body : '',
+    ctaLabel: typeof rec.ctaLabel === 'string' ? rec.ctaLabel : '',
+    ctaHref: typeof rec.ctaHref === 'string' ? rec.ctaHref : '',
+    imageUrl: typeof rec.imageUrl === 'string' ? rec.imageUrl : '',
+    imageAlt: typeof rec.imageAlt === 'string' ? rec.imageAlt : '',
+    customHtml: typeof rec.customHtml === 'string' ? rec.customHtml : '',
+    customCss: typeof rec.customCss === 'string' ? rec.customCss : '',
+    items: rawItems.map((it) => {
+      const item = it && typeof it === 'object' ? (it as Record<string, unknown>) : {};
+      return {
+        title: typeof item.title === 'string' ? item.title : '',
+        body: typeof item.body === 'string' ? item.body : '',
+        meta: typeof item.meta === 'string' ? item.meta : '',
+      };
+    }),
+  };
+}
+
+export function normalizeWebsitePages(rawPages: unknown): WebsitePage[] {
+  if (!Array.isArray(rawPages)) return [];
+  return rawPages.map((raw, pageIdx) => {
+    const rec = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+    // Support both unified `blocks` and legacy `draftBlocks` / `publishedBlocks` stored in Postgres
+    const rawBlocks = Array.isArray(rec.blocks)
+      ? rec.blocks
+      : Array.isArray(rec.draftBlocks)
+        ? rec.draftBlocks
+        : Array.isArray(rec.publishedBlocks)
+          ? rec.publishedBlocks
+          : [];
+    const slug =
+      typeof rec.slug === 'string' && rec.slug.trim()
+        ? rec.slug.trim()
+        : pageIdx === 0
+          ? 'home'
+          : `page-${pageIdx + 1}`;
+    const title =
+      typeof rec.title === 'string' && rec.title.trim() ? rec.title.trim() : slug === 'home' ? 'Home' : slug;
+    return {
+      id: typeof rec.id === 'string' && rec.id ? rec.id : `pg_${pageIdx}`,
+      slug,
+      title,
+      metaTitle: typeof rec.metaTitle === 'string' ? rec.metaTitle : title,
+      metaDescription: typeof rec.metaDescription === 'string' ? rec.metaDescription : '',
+      blocks: rawBlocks.map((b, blkIdx) => normalizeWebsiteBlock(b, `blk_${pageIdx}_${blkIdx}`)),
+    };
+  });
+}
+

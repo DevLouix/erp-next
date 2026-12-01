@@ -186,6 +186,17 @@ export function WorkspaceDetailPage({
                 <LayoutTemplate className="w-3.5 h-3.5" />
                 {website ? 'Open Website Builder' : 'Attach Website'}
               </button>
+              {website && (
+                <a
+                  href={`/sites/${encodeURIComponent(website.slug)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-emerald-700 dark:text-emerald-300 bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 rounded-lg hover:bg-emerald-50 dark:hover:bg-emerald-950/30 transition-colors whitespace-nowrap shrink-0"
+                >
+                  View Site
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              )}
             </>
           )}
 

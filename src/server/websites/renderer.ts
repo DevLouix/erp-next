@@ -1,5 +1,6 @@
 import sanitizeHtml from 'sanitize-html';
 import type { Website, WebsiteBlock, WebsitePage } from '../../shared/types.js';
+import { normalizeWebsitePages } from '../../shared/templates.js';
 
 export interface FrappeWebsitePage {
   slug: string;
@@ -64,16 +65,28 @@ function contrastingTextColor(color: string): string {
   return whiteContrast >= darkContrast ? '#ffffff' : '#17231f';
 }
 
-function renderLink(label: string, href: string, className = 'button'): string {
-  if (!label || !href) return '';
-  return `<a class="${className}" href="${escapeHtml(href)}">${escapeHtml(label)}</a>`;
+function resolveSiteHref(rawHref: string, basePath: string): string {
+  const href = rawHref.trim();
+  if (!href) return '';
+  if (!basePath) return href;
+  if (href === '/' || href === '/home') return basePath;
+  if (href.startsWith('/') && !href.startsWith('//') && !href.startsWith(`${basePath}/`) && href !== basePath) {
+    return `${basePath}${href}`;
+  }
+  return href;
 }
 
-function renderItems(items: WebsiteBlock['items'], className: string): string {
-  return `<div class="${className}">${items
+function renderLink(label: string, href: string, className = 'button', basePath = ''): string {
+  if (!label || !href) return '';
+  return `<a class="${className}" href="${escapeHtml(resolveSiteHref(href, basePath))}">${escapeHtml(label)}</a>`;
+}
+
+function renderItems(items: WebsiteBlock['items'] | undefined, className: string): string {
+  const safeItems = Array.isArray(items) ? items : [];
+  return `<div class="${className}">${safeItems
     .map(
       (item) => `<article class="content-item">
-    <h3>${escapeHtml(item.title)}</h3>
+    <h3>${escapeHtml(item.title ?? '')}</h3>
     ${item.body ? `<p>${escapeHtml(item.body)}</p>` : ''}
     ${item.meta ? `<p class="item-meta">${escapeHtml(item.meta)}</p>` : ''}
   </article>`,
@@ -81,10 +94,11 @@ function renderItems(items: WebsiteBlock['items'], className: string): string {
     .join('')}</div>`;
 }
 
-function renderBlock(block: WebsiteBlock, index: number): string {
+function renderBlock(block: WebsiteBlock, index: number, basePath = ''): string {
   const body = block.body ? `<p class="section-copy">${escapeHtml(block.body)}</p>` : '';
   const eyebrow = block.eyebrow ? `<p class="eyebrow">${escapeHtml(block.eyebrow)}</p>` : '';
-  const cta = renderLink(block.ctaLabel, block.ctaHref);
+  const cta = renderLink(block.ctaLabel, block.ctaHref, 'button', basePath);
+  const safeItems = Array.isArray(block.items) ? block.items : [];
   const sectionTitleId = `section-title-${index}`;
   const labelledBy = block.heading ? `aria-labelledby="${sectionTitleId}"` : '';
   const sectionHeading = block.heading
@@ -104,20 +118,20 @@ function renderBlock(block: WebsiteBlock, index: number): string {
     case 'logo-strip':
       return `<section class="section section-compact logo-section" ${labelledBy}>
         <div class="section-inner">${sectionHeading}
-          <ul class="logo-list">${block.items.map((item) => `<li>${escapeHtml(item.title)}</li>`).join('')}</ul>
+          <ul class="logo-list">${safeItems.map((item) => `<li>${escapeHtml(item.title ?? '')}</li>`).join('')}</ul>
         </div>
       </section>`;
     case 'feature-grid':
       return `<section class="section" ${labelledBy}><div class="section-inner">
-        ${eyebrow}${sectionHeading}${body}${renderItems(block.items, 'content-grid')}
+        ${eyebrow}${sectionHeading}${body}${renderItems(safeItems, 'content-grid')}
       </div></section>`;
     case 'stats':
       return `<section class="section section-muted" ${labelledBy}><div class="section-inner">
         ${eyebrow}${sectionHeading}
-        <div class="stats-grid">${block.items
+        <div class="stats-grid">${safeItems
           .map(
             (item) => `<div class="stat">
-          <strong>${escapeHtml(item.title)}</strong><span>${escapeHtml(item.body)}</span>
+          <strong>${escapeHtml(item.title ?? '')}</strong><span>${escapeHtml(item.body ?? '')}</span>
         </div>`,
           )
           .join('')}</div>
@@ -130,11 +144,11 @@ function renderBlock(block: WebsiteBlock, index: number): string {
     case 'testimonials':
       return `<section class="section section-muted" ${labelledBy}><div class="section-inner">
         ${eyebrow}${sectionHeading}
-        <div class="content-grid">${block.items
+        <div class="content-grid">${safeItems
           .map(
             (item) => `<figure class="quote-card">
-          <blockquote>${escapeHtml(item.title)}</blockquote>
-          <figcaption>${escapeHtml(item.body)}${item.meta ? ` · ${escapeHtml(item.meta)}` : ''}</figcaption>
+          <blockquote>${escapeHtml(item.title ?? '')}</blockquote>
+          <figcaption>${escapeHtml(item.body ?? '')}${item.meta ? ` · ${escapeHtml(item.meta)}` : ''}</figcaption>
         </figure>`,
           )
           .join('')}</div>
@@ -142,10 +156,10 @@ function renderBlock(block: WebsiteBlock, index: number): string {
     case 'case-studies':
       return `<section class="section" ${labelledBy}><div class="section-inner">
         ${eyebrow}${sectionHeading}
-        <div class="content-grid case-grid">${block.items
+        <div class="content-grid case-grid">${safeItems
           .map(
             (item) => `<article class="case-card">
-          <p class="eyebrow">${escapeHtml(item.meta)}</p><h3>${escapeHtml(item.title)}</h3><p>${escapeHtml(item.body)}</p>
+          <p class="eyebrow">${escapeHtml(item.meta ?? '')}</p><h3>${escapeHtml(item.title ?? '')}</h3><p>${escapeHtml(item.body ?? '')}</p>
         </article>`,
           )
           .join('')}</div>
@@ -153,10 +167,10 @@ function renderBlock(block: WebsiteBlock, index: number): string {
     case 'pricing':
       return `<section class="section section-muted" ${labelledBy}><div class="section-inner">
         ${eyebrow}${sectionHeading}${body}
-        <div class="content-grid pricing-grid">${block.items
+        <div class="content-grid pricing-grid">${safeItems
           .map(
             (item) => `<article class="price-card">
-          <h3>${escapeHtml(item.title)}</h3><p class="price">${escapeHtml(item.meta)}</p><p>${escapeHtml(item.body)}</p>
+          <h3>${escapeHtml(item.title ?? '')}</h3><p class="price">${escapeHtml(item.meta ?? '')}</p><p>${escapeHtml(item.body ?? '')}</p>
         </article>`,
           )
           .join('')}</div>
@@ -164,10 +178,10 @@ function renderBlock(block: WebsiteBlock, index: number): string {
     case 'faq':
       return `<section class="section" ${labelledBy}><div class="section-inner faq-layout">
         <div>${eyebrow}${sectionHeading}${body}</div>
-        <div class="faq-list">${block.items
+        <div class="faq-list">${safeItems
           .map(
             (item) => `<details class="faq-item">
-          <summary>${escapeHtml(item.title)}</summary><p>${escapeHtml(item.body)}</p>
+          <summary>${escapeHtml(item.title ?? '')}</summary><p>${escapeHtml(item.body ?? '')}</p>
         </details>`,
           )
           .join('')}</div>
@@ -192,17 +206,25 @@ export function renderWebsitePage(
   website: Website,
   page: WebsitePage,
   hostname: string,
-  options: { preview?: boolean } = {},
+  options: { preview?: boolean; basePath?: string; bannerText?: string } = {},
 ): string {
+  const basePath = options.basePath ? options.basePath.replace(/\/+$/, '') : '';
+  const pages = normalizeWebsitePages(website.pages);
+  const safePage =
+    pages.find((p) => p.id === page.id || p.slug === page.slug) ??
+    normalizeWebsitePages([page])[0] ??
+    page;
   const brand = /^#[0-9a-f]{6}$/i.test(website.accentColor) ? website.accentColor : '#0D9488';
   const brandInk = contrastingTextColor(brand);
-  const title = escapeHtml(page.metaTitle || page.title || website.title);
-  const description = escapeHtml(page.metaDescription || website.tagline || website.title);
-  const canonicalPath = page.slug === 'home' ? '/' : `/${encodeURIComponent(page.slug)}`;
-  const navigation = website.pages
+  const title = escapeHtml(safePage.metaTitle || safePage.title || website.title);
+  const description = escapeHtml(safePage.metaDescription || website.tagline || website.title);
+  const canonicalPath = safePage.slug === 'home' ? '/' : `/${encodeURIComponent(safePage.slug)}`;
+  const homeHref = basePath || '/';
+  const navigation = pages
     .map((entry) => {
-      const href = entry.slug === 'home' ? '/' : `/${encodeURIComponent(entry.slug)}`;
-      const current = entry.slug === page.slug ? 'aria-current="page"' : '';
+      const href =
+        entry.slug === 'home' ? homeHref : `${basePath}/${encodeURIComponent(entry.slug)}`;
+      const current = entry.slug === safePage.slug ? 'aria-current="page"' : '';
       return `<a href="${href}" ${current}>${escapeHtml(entry.title)}</a>`;
     })
     .join('');
@@ -211,8 +233,13 @@ export function renderWebsitePage(
     ? `<img class="brand-logo" src="${escapeHtml(website.logoUrl)}" alt="${escapeHtml(website.title)} logo">`
     : '';
 
-  const previewBanner = options.preview
-    ? `<div class="preview-banner">Draft preview · Publish changes in your workspace studio to deploy live.</div>`
+  const bannerMsg =
+    options.bannerText ??
+    (options.preview
+      ? 'Draft preview · Publish changes in your workspace studio to deploy live.'
+      : '');
+  const previewBanner = bannerMsg
+    ? `<div class="preview-banner">${escapeHtml(bannerMsg)}</div>`
     : '';
 
   return `<!doctype html>
@@ -276,11 +303,11 @@ export function renderWebsitePage(
 <body>
   ${previewBanner}
   <header class="site-header">
-    <a class="brand" href="/">${logo}<span>${escapeHtml(website.title)}</span></a>
+    <a class="brand" href="${homeHref}">${logo}<span>${escapeHtml(website.title)}</span></a>
     <nav class="site-nav" aria-label="Main navigation">${navigation}</nav>
   </header>
-  <main data-website-page="${escapeHtml(page.slug)}">
-    ${page.blocks.map(renderBlock).join('')}
+  <main data-website-page="${escapeHtml(safePage.slug)}">
+    ${(safePage.blocks ?? []).map((blk, idx) => renderBlock(blk, idx, basePath)).join('')}
   </main>
   <footer class="site-footer"><p>${escapeHtml(website.title)}${website.tagline ? ` · ${escapeHtml(website.tagline)}` : ''}</p></footer>
 </body>

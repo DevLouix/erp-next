@@ -26,6 +26,7 @@ import type {
   WebsiteStatus,
   WebsiteTemplateId,
 } from '../../shared/types.js';
+import { normalizeWebsitePages } from '../../shared/templates.js';
 import { SCALING_TIER_SPECS } from '../../shared/validation.js';
 import { ConflictError, NotFoundError } from '../core/errors.js';
 import type {
@@ -197,7 +198,7 @@ function toWebsite(row: Record<string, unknown>): Website {
     accentColor: String(row.accentColor ?? '#0D9488'),
     logoUrl: String(row.logoUrl ?? ''),
     status: row.status as WebsiteStatus,
-    pages: Array.isArray(row.pages) ? (row.pages as WebsitePage[]) : [],
+    pages: normalizeWebsitePages(row.pages),
     customDomain: (row.customDomain as string | null) ?? null,
     customDomainVerificationToken: (row.customDomainVerificationToken as string | null) ?? null,
     customDomainStatus: (row.customDomainStatus as CustomDomainStatus | null) ?? null,

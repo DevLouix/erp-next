@@ -272,6 +272,7 @@ export class BenchClient {
       });
       const imported = await this.bench(['--site', siteName, 'import-doc', importPath]);
       this.assertOk(imported, `Publishing native Frappe pages for ${siteName}`);
+      await this.bench(['--site', siteName, 'clear-website-cache']).catch(() => undefined);
     } finally {
       await rm(importPath, { recursive: true, force: true });
     }

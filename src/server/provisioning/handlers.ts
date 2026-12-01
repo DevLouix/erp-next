@@ -407,6 +407,19 @@ export class WebsiteProvisionHandler implements JobHandler {
     if (ctx.bench) {
       const adminPassword = await resolveAdminPassword(instance, ctx);
       await ctx.bench.ensureWebsiteSite(website.siteName, website.hostname, adminPassword);
+      // Pre-seed template pages to both the website site and primary ERP site
+      const normalizedPages = normalizeWebsitePages(website.pages);
+      const renderedPages = normalizedPages.map((page) =>
+        renderFrappeWebsitePage(website, page, website.customDomain ?? website.hostname),
+      );
+      await ctx.bench.publishWebsite(website.siteName, renderedPages).catch((err) => {
+        console.warn(`Could not seed initial pages to ${website.siteName}:`, err);
+      });
+      if (instance.siteName && instance.siteName !== website.siteName) {
+        await ctx.bench.publishWebsite(instance.siteName, renderedPages).catch((err) => {
+          console.warn(`Could not seed initial pages to ERP site ${instance.siteName}:`, err);
+        });
+      }
       if (ctx.health) {
         await ctx.health.waitForHealthy(website.hostname);
       }
@@ -439,7 +452,14 @@ export class WebsitePublishHandler implements JobHandler {
       const renderedPages = normalizedPages.map((page) =>
         renderFrappeWebsitePage(website, page, website.customDomain ?? website.hostname),
       );
+      // Publish to website site
       await ctx.bench.publishWebsite(website.siteName, renderedPages);
+      // Also sync pages directly to the ERPNext instance site so they appear in Desk Web Pages
+      if (instance.siteName && instance.siteName !== website.siteName) {
+        await ctx.bench.publishWebsite(instance.siteName, renderedPages).catch((err) => {
+          console.warn(`Note: Could not sync Web Pages to ERP instance ${instance.siteName}:`, err);
+        });
+      }
       if (ctx.health && renderedPages.length > 0) {
         await ctx.health.waitForWebsitePage(website.hostname, renderedPages[0]!.slug);
       }

@@ -84,6 +84,12 @@ export function WorkspaceDetailPage({
       setRenameValue((prev) => prev || data.instance.companyName);
       setError(null);
     } catch (err) {
+      if (
+        err instanceof ApiClientError &&
+        (err.status === 429 || err.status === 503 || err.code === 'THROTTLED')
+      ) {
+        return;
+      }
       setError(err instanceof Error ? err.message : 'Failed to load workspace');
     } finally {
       setLoading(false);
@@ -92,11 +98,18 @@ export function WorkspaceDetailPage({
 
   useEffect(() => {
     void loadDetail();
+    const isTransitioning =
+      instance &&
+      ['queued', 'provisioning', 'installing', 'configuring', 'deleting'].includes(instance.status);
+    const isJobActive = latestJob && (latestJob.status === 'running' || latestJob.status === 'queued');
+    const intervalMs = isTransitioning || isJobActive ? 5000 : 20000;
+
     const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       void loadDetail();
-    }, 2000);
+    }, intervalMs);
     return () => clearInterval(timer);
-  }, [loadDetail]);
+  }, [loadDetail, instance?.status, latestJob?.status]);
 
   const copyText = async (label: string, text: string) => {
     await navigator.clipboard.writeText(text);
@@ -760,7 +773,20 @@ export function WorkspaceDetailPage({
               </div>
 
               <div className="flex flex-wrap items-center gap-3">
-                {instance.customDomainStatus === 'pending' && (
+                {['active', 'configuring', 'verified'].includes(
+                  instance.customDomainStatus ?? '',
+                ) && (
+                  <a
+                    href={`https://${instance.customDomain}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 min-h-[44px] px-4 py-2 text-xs font-medium text-emerald-700 dark:text-emerald-400 border border-emerald-300 dark:border-emerald-800 rounded-lg hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition-colors whitespace-nowrap"
+                  >
+                    Visit Domain
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                )}
+                {['pending', 'failed'].includes(instance.customDomainStatus ?? '') && (
                   <button
                     type="button"
                     onClick={() =>

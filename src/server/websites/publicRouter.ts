@@ -24,6 +24,19 @@ function extractRequestHostname(req: Request): string {
   return raw.replace(/:\d+$/, '');
 }
 
+function hostMatches(configuredDomain: string | null | undefined, requestHost: string): boolean {
+  if (!configuredDomain) return false;
+  const conf = configuredDomain.trim().toLowerCase().replace(/:\d+$/, '');
+  const req = requestHost.trim().toLowerCase().replace(/:\d+$/, '');
+  if (conf === req) return true;
+  if (`www.${conf}` === req || conf === `www.${req}`) return true;
+  return false;
+}
+
+function isDomainEligible(status: string | null | undefined): boolean {
+  return ['active', 'configuring', 'verified'].includes(status ?? '');
+}
+
 function renderStatusHtml(title: string, heading: string, message: string, backHref?: string): string {
   return `<!doctype html>
 <html lang="en">
@@ -105,10 +118,11 @@ async function serveWebsitePage(
     }
   }
 
-  const slug = requestedSlug.trim() || 'home';
-  let page: WebsitePage | undefined = pages.find((p) => p.slug === slug);
-  if (!page && slug === 'home') {
-    page = pages[0];
+  const rawSlug = (requestedSlug || '').trim().toLowerCase().replace(/\.html$/, '');
+  const slug = rawSlug || 'home';
+  let page: WebsitePage | undefined = pages.find((p) => p.slug.toLowerCase() === slug);
+  if (!page && (slug === 'home' || slug === 'index')) {
+    page = pages.find((p) => p.slug.toLowerCase() === 'home') ?? pages[0];
   }
   if (!page) {
     res
@@ -170,7 +184,7 @@ export function createPublicWebsiteRouter(deps: PublicWebsiteRouterDeps): Router
         res,
         website,
         pageSlug,
-        website.customDomain && website.customDomainStatus === 'active'
+        website.customDomain && isDomainEligible(website.customDomainStatus)
           ? website.customDomain
           : website.hostname,
         basePath,
@@ -188,7 +202,7 @@ export function createPublicWebsiteRouter(deps: PublicWebsiteRouterDeps): Router
     void handlePathRoute(req, res, next);
   });
 
-  // 2) Host-header site serving for attached website hostnames, active custom domains, and active aliases
+  // 2) Host-header site serving for attached website hostnames, active/configuring custom domains, and active aliases
   router.use((req: Request, res: Response, next: NextFunction) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       next();
@@ -215,36 +229,72 @@ export function createPublicWebsiteRouter(deps: PublicWebsiteRouterDeps): Router
     }
 
     void (async () => {
-      const websites = await deps.uow.websites.listAll();
+      const [websites, instances] = await Promise.all([
+        deps.uow.websites.listAll(),
+        deps.uow.instances.listAll(),
+      ]);
+
       for (const website of websites) {
         const aliases = Array.isArray(website.domainAliases) ? website.domainAliases : [];
         const matchedAlias = aliases.find(
-          (a) => a.domain.toLowerCase() === reqHost && a.status === 'active',
+          (a) => hostMatches(a.domain, reqHost) && isDomainEligible(a.status),
         );
         if (matchedAlias) {
           const canonicalHost =
-            website.customDomain && website.customDomainStatus === 'active'
+            website.customDomain && isDomainEligible(website.customDomainStatus)
               ? website.customDomain
               : website.hostname;
-          const safePath = req.originalUrl.startsWith('/') && !req.originalUrl.startsWith('//')
-            ? req.originalUrl
-            : '/';
+          const safePath =
+            req.originalUrl.startsWith('/') && !req.originalUrl.startsWith('//')
+              ? req.originalUrl
+              : '/';
           res.redirect(301, `https://${canonicalHost}${safePath}`);
           return;
         }
 
         const isPrimaryCustom =
           Boolean(website.customDomain) &&
-          website.customDomain?.toLowerCase() === reqHost &&
-          website.customDomainStatus === 'active';
-        const isDefaultHostname = website.hostname.toLowerCase() === reqHost;
+          hostMatches(website.customDomain, reqHost) &&
+          isDomainEligible(website.customDomainStatus);
+        const isDefaultHostname = hostMatches(website.hostname, reqHost);
 
         if (isPrimaryCustom || isDefaultHostname) {
-          const pageSlug = req.path.replace(/^\/+|\/+$/g, '') || 'home';
+          const rawSlug = req.path.replace(/^\/+|\/+$/g, '') || 'home';
+          const pageSlug = rawSlug.replace(/\.html$/, '');
           await serveWebsitePage(req, res, website, pageSlug, reqHost, '', deps);
           return;
         }
       }
+
+      // Check workspace instances configured with a custom domain
+      for (const inst of instances) {
+        if (
+          hostMatches(inst.customDomain, reqHost) &&
+          isDomainEligible(inst.customDomainStatus)
+        ) {
+          const attachedWeb = websites.find((w) => w.instanceId === inst.id);
+          if (attachedWeb) {
+            const rawSlug = req.path.replace(/^\/+|\/+$/g, '') || 'home';
+            const pageSlug = rawSlug.replace(/\.html$/, '');
+            await serveWebsitePage(req, res, attachedWeb, pageSlug, reqHost, '', deps);
+            return;
+          }
+
+          res
+            .status(200)
+            .type('text/html; charset=utf-8')
+            .send(
+              renderStatusHtml(
+                inst.companyName,
+                `${inst.companyName} is Connected`,
+                `Domain "${reqHost}" is linked to your ERPNext workspace. Create and publish an attached website in Website Builder to publish your public storefront.`,
+                '/',
+              ),
+            );
+          return;
+        }
+      }
+
       next();
     })().catch(next);
   });

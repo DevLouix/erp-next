@@ -116,6 +116,14 @@ chown -R 1000:0 /etc/dokploy/traefik/dynamic
 chmod 2770 /etc/dokploy/traefik/dynamic
 ```
 
+The worker image creates `/var/lib/erpnext/custom-domain-routes` with
+permissions for its unprivileged `frappe` user. Rebuild `platform-worker` after
+upgrading to an image with this directory setup. When using the Dokploy overlay,
+the host bind mount takes precedence, so the host directory must also be
+writable by UID/GID `1000:0`; otherwise domain setup fails with `EACCES`.
+Confirm the overlay is active with `docker compose config` and that the
+`platform-worker` service has the route-directory volume mounted.
+
 The Dokploy overlay bind-mounts that directory read-write into the worker at
 `/var/lib/erpnext/custom-domain-routes`. Configure the existing Traefik service
 to mount the same host directory read-only and preserve its current Docker

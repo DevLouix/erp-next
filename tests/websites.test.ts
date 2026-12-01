@@ -100,6 +100,30 @@ describe('dedicated Frappe website lifecycle', () => {
     expect((await store.findWebsiteByInstanceId(instance.id))?.siteStatus).toBe('ready');
   });
 
+  it('publishes previously live pages when provisioning a restored website', async () => {
+    const instance = await seedReadyInstance();
+    const website = await websites.create(owner, instance.id, 'professional-services');
+    const pages = website.pages.map((page) => page.slug === 'home'
+      ? {
+          ...page,
+          status: 'published' as const,
+          publishedBlocks: page.draftBlocks,
+          publishedAt: new Date(),
+        }
+      : page);
+    await store.updateWebsite(website.id, { pages, status: 'published' });
+
+    const { worker, bench, health } = makeWorker();
+    const job = await store.claimNextJob(new Date());
+    await expect(worker.processJob(job!)).resolves.toBe('ready');
+
+    expect(bench.calls).toContainEqual({
+      op: 'publish-website',
+      args: [website.siteName, ['home']],
+    });
+    expect(health.websitePages).toContainEqual({ hostname: website.hostname, slug: 'home' });
+  });
+
   it('publishes edits when an already-live page is saved', async () => {
     const instance = await seedReadyInstance();
     const { website, worker } = await provisionWebsite(instance);
@@ -131,6 +155,34 @@ describe('dedicated Frappe website lifecycle', () => {
     expect(savedHome.status).toBe('published');
     expect(savedHome.publishedBlocks).toEqual(changedBlocks);
     expect((await store.findLatestJobForInstance(instance.id))?.type).toBe('website-publish');
+  });
+
+  it('deletes a non-home page and removes its published route', async () => {
+    const instance = await seedReadyInstance();
+    const { website, worker, bench } = await provisionWebsite(instance);
+    const homepage = website.pages.find((page) => page.slug === 'home')!;
+    await expect(
+      websites.deletePage(owner, website.id, homepage.id, website.version),
+    ).rejects.toThrow('homepage cannot be deleted');
+
+    await websites.publishPage(owner, website.id, homepage.id, website.version);
+    await worker.processJob((await store.claimNextJob(new Date()))!);
+    const liveWithHome = (await store.findWebsiteByInstanceId(instance.id))!;
+    const withAbout = await websites.addPage(owner, website.id, 'About us', liveWithHome.version);
+    const about = withAbout.pages.find((page) => page.slug === 'about-us')!;
+    await websites.publishPage(owner, website.id, about.id, withAbout.version);
+    await worker.processJob((await store.claimNextJob(new Date()))!);
+
+    const liveWebsite = (await store.findWebsiteByInstanceId(instance.id))!;
+    const deleted = await websites.deletePage(owner, website.id, about.id, liveWebsite.version);
+    expect(deleted.pages.some((page) => page.id === about.id)).toBe(false);
+    expect(deleted.siteStatus).toBe('publishing');
+    await worker.processJob((await store.claimNextJob(new Date()))!);
+
+    expect(bench.calls.at(-1)).toEqual({
+      op: 'publish-website',
+      args: [website.siteName, ['home']],
+    });
   });
 
   it('cleans up a failed dedicated site before a manual provisioning retry', async () => {

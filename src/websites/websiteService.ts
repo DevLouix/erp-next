@@ -208,6 +208,41 @@ export class WebsiteService {
     return updated;
   }
 
+  async deletePage(
+    user: User,
+    websiteId: string,
+    pageId: string,
+    expectedVersion: number,
+  ): Promise<Website> {
+    const { website } = await this.getFor(user, websiteId);
+    const page = website.pages.find((item) => item.id === pageId);
+    if (!page) throw new NotFoundError('Website page not found');
+    if (page.slug === 'home') throw new ValidationError('The homepage cannot be deleted');
+    if (['queued', 'provisioning', 'publishing'].includes(website.siteStatus)) {
+      throw new ValidationError('Wait for the current website operation to finish before deleting a page');
+    }
+
+    const pages = website.pages.filter((item) => item.id !== pageId);
+    const status = pages.some((item) => item.status === 'published') ? 'published' : 'draft';
+    const updated = page.status === 'published' && website.siteStatus === 'ready'
+      ? await this.store.queueWebsitePublishJob(
+        website.instanceId,
+        { pages, status },
+        expectedVersion,
+        this.config.PROVISION_MAX_ATTEMPTS,
+      )
+      : await this.store.updateWebsite(website.id, { pages, status }, expectedVersion);
+
+    await this.store.recordAudit({
+      actorUserId: user.id,
+      action: 'website.page_deleted',
+      targetType: 'website',
+      targetId: website.id,
+      metadata: { pageId, slug: page.slug, version: updated.version },
+    });
+    return updated;
+  }
+
   async addBlock(
     user: User,
     websiteId: string,

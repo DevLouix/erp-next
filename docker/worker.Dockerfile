@@ -22,5 +22,7 @@ COPY src ./src
 
 ENV NODE_ENV=production
 # Drop back to the unprivileged Frappe user, which owns the sites volume.
+RUN mkdir -p /var/lib/erpnext/custom-domain-routes \
+  && chown -R frappe:frappe /var/lib/erpnext
 USER frappe
 CMD ["./node_modules/.bin/tsx", "src/worker-entry.ts"]

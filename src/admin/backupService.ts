@@ -10,10 +10,14 @@ import type {
   SnapshotInstance,
   SnapshotJob,
   SnapshotUser,
+  SnapshotWebsite,
   User,
 } from '../domain/types.js';
 import { BACKUP_SCHEMA_VERSION, INSTANCE_STATUSES, JOB_STATUSES, USER_ROLES } from '../domain/types.js';
-import { ForbiddenError, ValidationError } from '../domain/errors.js';
+import { DuplicateError, ForbiddenError, ValidationError } from '../domain/errors.js';
+import { normalizeCustomDomain } from '../instances/validation.js';
+import { WEBSITE_TEMPLATES, websitePageSchema } from '../websites/types.js';
+import { websiteSiteIdentity } from '../websites/siteIdentity.js';
 
 const isoDate = z.string().datetime({ offset: true }).or(z.string().min(1));
 
@@ -54,6 +58,21 @@ const snapshotJobSchema = z.object({
   lastError: z.string().nullable().optional().transform((v) => v ?? null),
 });
 
+const snapshotWebsiteSchema = z.object({
+  instanceSiteName: z.string().min(1),
+  templateId: z.enum(WEBSITE_TEMPLATES),
+  title: z.string().trim().min(1).max(120),
+  tagline: z.string().trim().max(240),
+  accentColor: z.string().regex(/^#[0-9a-fA-F]{6}$/),
+  logoUrl: z.string().trim().max(2048).refine(
+    (value) => value === '' || /^https:\/\/[^\s]+$/i.test(value),
+    'Logo must use HTTPS',
+  ),
+  status: z.enum(['draft', 'published']),
+  pages: z.array(websitePageSchema).min(1).max(40),
+  customDomain: z.string().nullable(),
+});
+
 export const platformSnapshotSchema = z.object({
   app: z.literal('erp-next-platform'),
   schemaVersion: z.number().int().min(1),
@@ -61,13 +80,16 @@ export const platformSnapshotSchema = z.object({
   users: z.array(snapshotUserSchema),
   instances: z.array(snapshotInstanceSchema),
   jobs: z.array(snapshotJobSchema).default([]),
+  websites: z.array(snapshotWebsiteSchema).default([]),
 });
 
 export interface ImportSummary {
   dryRun: boolean;
   users: { created: number; updated: number };
   instances: { created: number; updated: number };
+  websites: { created: number; updated: number };
   jobsRequeued: number;
+  websiteSitesQueued: number;
   skipped: Array<{ siteName: string; reason: string }>;
 }
 
@@ -84,10 +106,11 @@ export class BackupService {
   /** Build a portable snapshot of current platform state. */
   async exportState(actor: User): Promise<PlatformSnapshot> {
     this.assertAdmin(actor);
-    const [users, instances, jobs] = await Promise.all([
+    const [users, instances, jobs, websites] = await Promise.all([
       this.store.listUsers(),
       this.store.listAllInstances(),
       this.store.listAllJobs(),
+      this.store.listWebsites(),
     ]);
 
     const snapshotUsers: SnapshotUser[] = users.map((u) => ({
@@ -128,6 +151,22 @@ export class BackupService {
       nextRunAt: j.nextRunAt.toISOString(),
       lastError: j.lastError,
     }));
+    const instanceSiteNames = new Map(instances.map((instance) => [instance.id, instance.siteName]));
+    const snapshotWebsites: SnapshotWebsite[] = websites.flatMap((website) => {
+      const instanceSiteName = instanceSiteNames.get(website.instanceId);
+      if (!instanceSiteName) return [];
+      return [{
+        instanceSiteName,
+        templateId: website.templateId,
+        title: website.title,
+        tagline: website.tagline,
+        accentColor: website.accentColor,
+        logoUrl: website.logoUrl,
+        status: website.status,
+        pages: website.pages,
+        customDomain: website.customDomain,
+      }];
+    });
 
     return {
       app: 'erp-next-platform',
@@ -136,6 +175,7 @@ export class BackupService {
       users: snapshotUsers,
       instances: snapshotInstances,
       jobs: snapshotJobs,
+      websites: snapshotWebsites,
     };
   }
 
@@ -151,6 +191,7 @@ export class BackupService {
         users: payload.users.length,
         instances: payload.instances.length,
         jobs: payload.jobs.length,
+        websites: payload.websites.length,
       },
       payload,
     });
@@ -217,7 +258,9 @@ export class BackupService {
       dryRun: options.dryRun,
       users: { created: 0, updated: 0 },
       instances: { created: 0, updated: 0 },
+      websites: { created: 0, updated: 0 },
       jobsRequeued: 0,
+      websiteSitesQueued: 0,
       skipped: [],
     };
 
@@ -320,6 +363,135 @@ export class BackupService {
       }
     }
 
+    for (const snapshotWebsite of snapshot.websites) {
+      const sourceInstance = snapshot.instances.find(
+        (instance) => instance.siteName === snapshotWebsite.instanceSiteName,
+      );
+      if (!sourceInstance || sourceInstance.status !== 'ready') {
+        summary.skipped.push({
+          siteName: snapshotWebsite.instanceSiteName,
+          reason: 'The linked ERP workspace must be ready before its website can be restored',
+        });
+        continue;
+      }
+
+      const naming = this.applyDomainOverride(sourceInstance, options.baseDomainOverride ?? null);
+      const instance = await this.store.findInstanceBySiteName(naming.siteName);
+      if (!instance && !options.dryRun) {
+        summary.skipped.push({
+          siteName: snapshotWebsite.instanceSiteName,
+          reason: 'The linked ERP workspace was not imported',
+        });
+        continue;
+      }
+      if (instance && instance.status !== 'ready') {
+        summary.skipped.push({
+          siteName: snapshotWebsite.instanceSiteName,
+          reason: 'The linked ERP workspace must be ready before its website can be restored',
+        });
+        continue;
+      }
+
+      const existing = instance
+        ? await this.store.findWebsiteByInstanceId(instance.id)
+        : null;
+      if (existing && ['provisioning', 'publishing'].includes(existing.siteStatus)) {
+        summary.skipped.push({
+          siteName: snapshotWebsite.instanceSiteName,
+          reason: 'The linked website already has an operation in progress; retry the import after it finishes',
+        });
+        continue;
+      }
+
+      let restoredDomain: string | null = null;
+      if (snapshotWebsite.customDomain && !existing) {
+        const domainResult = await this.resolveWebsiteCustomDomain(
+          snapshotWebsite.customDomain,
+          instance?.hostname ?? naming.hostname,
+        );
+        if (domainResult.reason) {
+          summary.skipped.push({
+            siteName: snapshotWebsite.instanceSiteName,
+            reason: `Website domain was not restored: ${domainResult.reason}`,
+          });
+        } else {
+          restoredDomain = domainResult.domain;
+        }
+      }
+
+      if (!existing) {
+        summary.websites.created += 1;
+        summary.websiteSitesQueued += 1;
+        if (options.dryRun || !instance) continue;
+
+        const identity = websiteSiteIdentity(instance.hostname);
+        const slug = `${instance.siteName.replace(/[^a-z0-9-]/g, '-')}-site`.slice(0, 100);
+        let created;
+        try {
+          created = await this.store.createWebsite({
+            instanceId: instance.id,
+            ...identity,
+            slug,
+            templateId: snapshotWebsite.templateId,
+            title: snapshotWebsite.title,
+            pages: snapshotWebsite.pages,
+          }, this.config.PROVISION_MAX_ATTEMPTS);
+        } catch (err) {
+          if (!(err instanceof DuplicateError)) throw err;
+          summary.websites.created -= 1;
+          summary.websiteSitesQueued -= 1;
+          summary.skipped.push({
+            siteName: snapshotWebsite.instanceSiteName,
+            reason: 'A website hostname or URL is already assigned on the target deployment',
+          });
+          continue;
+        }
+        await this.store.updateWebsite(created.id, {
+          tagline: snapshotWebsite.tagline,
+          accentColor: snapshotWebsite.accentColor,
+          logoUrl: snapshotWebsite.logoUrl,
+          status: snapshotWebsite.status,
+          pages: snapshotWebsite.pages,
+          ...(restoredDomain
+            ? {
+                customDomain: restoredDomain,
+                customDomainVerificationToken: randomBytes(24).toString('hex'),
+                customDomainStatus: 'pending' as const,
+                customDomainCreatedAt: new Date(),
+                customDomainVerifiedAt: null,
+                customDomainError: null,
+              }
+            : {}),
+        });
+        continue;
+      }
+
+      summary.websites.updated += 1;
+      summary.websiteSitesQueued += 1;
+      if (options.dryRun) continue;
+      const updated = await this.store.updateWebsite(existing.id, {
+        title: snapshotWebsite.title,
+        tagline: snapshotWebsite.tagline,
+        accentColor: snapshotWebsite.accentColor,
+        logoUrl: snapshotWebsite.logoUrl,
+        status: snapshotWebsite.status,
+        pages: snapshotWebsite.pages,
+      });
+      if (updated.siteStatus === 'ready') {
+        await this.store.queueWebsitePublishJob(
+          updated.instanceId,
+          { pages: updated.pages, status: updated.status },
+          updated.version,
+          this.config.PROVISION_MAX_ATTEMPTS,
+        );
+      } else if (updated.siteStatus === 'failed') {
+        await this.store.queueWebsiteProvisioningJob(
+          updated.instanceId,
+          this.config.PROVISION_MAX_ATTEMPTS,
+        );
+      }
+    }
+
     if (!options.dryRun) {
       await this.store.recordAudit({
         actorUserId: actor.id,
@@ -331,7 +503,10 @@ export class BackupService {
           usersUpdated: summary.users.updated,
           instancesCreated: summary.instances.created,
           instancesUpdated: summary.instances.updated,
+          websitesCreated: summary.websites.created,
+          websitesUpdated: summary.websites.updated,
           jobsRequeued: summary.jobsRequeued,
+          websiteSitesQueued: summary.websiteSitesQueued,
         },
       });
     }
@@ -351,5 +526,36 @@ export class BackupService {
     const label = instance.hostname.split('.')[0] || instance.siteName.split('.')[0];
     const hostname = `${label}.${base}`;
     return { siteName: hostname, hostname };
+  }
+
+  private async resolveWebsiteCustomDomain(
+    input: string,
+    websiteHostname: string,
+  ): Promise<{ domain: string | null; reason: string | null }> {
+    let domain: string;
+    try {
+      domain = normalizeCustomDomain(input);
+    } catch (err) {
+      return { domain: null, reason: err instanceof Error ? err.message : 'invalid hostname' };
+    }
+
+    const managedDomain = this.config.PROVISIONING_BASE_DOMAIN.toLowerCase();
+    const platformHostname = new URL(this.config.PUBLIC_BASE_URL).hostname.toLowerCase();
+    if (
+      domain === websiteHostname ||
+      domain.endsWith(`.${managedDomain}`) ||
+      domain === platformHostname ||
+      domain.endsWith(`.${platformHostname}`)
+    ) {
+      return { domain: null, reason: 'the hostname belongs to a platform-managed domain' };
+    }
+    if (
+      await this.store.findInstanceByHostname(domain) ||
+      await this.store.findInstanceByCustomDomain(domain) ||
+      await this.store.findWebsiteByCustomDomain(domain)
+    ) {
+      return { domain: null, reason: 'the hostname is already assigned on the target deployment' };
+    }
+    return { domain, reason: null };
   }
 }

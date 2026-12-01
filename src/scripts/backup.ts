@@ -50,7 +50,7 @@ async function main(): Promise<void> {
       const snapshot = await service.exportState(actor);
       await writeFile(file, JSON.stringify(snapshot, null, 2), 'utf8');
       console.log(
-        `Exported ${snapshot.users.length} users, ${snapshot.instances.length} instances, ${snapshot.jobs.length} jobs to ${file}`,
+        `Exported ${snapshot.users.length} users, ${snapshot.instances.length} instances, ${snapshot.jobs.length} jobs, and ${snapshot.websites.length} websites to ${file}`,
       );
     } else if (command === 'import') {
       const raw = JSON.parse(await readFile(file, 'utf8'));

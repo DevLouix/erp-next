@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import type { AppConfig } from '../config.js';
 import type { Store } from '../domain/store.js';
-import type { Instance, ProvisioningJob, SiteBackupPart } from '../domain/types.js';
+import type { Instance, ProvisioningJob, SiteBackupPart, Website } from '../domain/types.js';
 import type { Logger } from '../lib/logger.js';
 import { consoleLogger } from '../lib/logger.js';
 import { redact } from './commands.js';
@@ -336,6 +336,23 @@ export class ProvisioningWorker {
     }
   }
 
+  private renderPublishedWebsitePages(
+    website: Website,
+  ): Array<{ slug: string; html: string }> {
+    return website.pages
+      .filter((page) => page.status === 'published' && page.publishedBlocks)
+      .map((page) => ({
+        slug: page.slug,
+        html: renderWebsitePage(
+          website,
+          page,
+          website.customDomainStatus === 'active' && website.customDomain
+            ? website.customDomain
+            : website.hostname,
+        ),
+      }));
+  }
+
   private async processWebsiteDomainJob(
     job: ProvisioningJob,
     instance: Instance,
@@ -442,9 +459,15 @@ export class ProvisioningWorker {
         website.hostname,
         randomBytes(32).toString('base64url'),
       );
-      await this.deps.bench.publishWebsite(website.siteName, []);
+      await this.deps.bench.publishWebsite(
+        website.siteName,
+        this.renderPublishedWebsitePages(website),
+      );
       if (!(await this.isJobRunning(job))) return 'skipped';
       await this.deps.health.waitForHealthy(website.hostname);
+      if (website.pages.some((page) => page.slug === 'home' && page.status === 'published')) {
+        await this.deps.health.waitForWebsitePage(website.hostname, 'home');
+      }
       if (!(await this.isJobRunning(job))) return 'skipped';
       const completed = await this.deps.store.completeWebsiteProvisioningJob(
         job.id,
@@ -495,18 +518,7 @@ export class ProvisioningWorker {
       attempt: job.attempts,
     };
     try {
-      const publishedPages = website.pages
-        .filter((page) => page.status === 'published' && page.publishedBlocks)
-        .map((page) => ({
-          slug: page.slug,
-          html: renderWebsitePage(
-            website,
-            page,
-            website.customDomainStatus === 'active' && website.customDomain
-              ? website.customDomain
-              : website.hostname,
-          ),
-        }));
+      const publishedPages = this.renderPublishedWebsitePages(website);
       await this.deps.bench.publishWebsite(website.siteName, publishedPages);
       if (!(await this.isJobRunning(job))) return 'skipped';
       for (const page of publishedPages) {

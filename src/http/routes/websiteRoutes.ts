@@ -49,21 +49,21 @@ function pageLink(page: WebsitePage, currentId: string): string {
   return `<a class="manage-link" href="?page=${encodeURIComponent(page.id)}"${active}>${escapeHtml(page.title)}${page.status === 'published' ? ' <span class="muted">Live</span>' : ''}</a>`;
 }
 
-function blockEditor(website: Website, page: WebsitePage): string {
+function blockEditor(website: Website, page: WebsitePage, busy: boolean): string {
   return page.draftBlocks.map((block, index) => {
     const items = block.items.map((item) => `<div class="website-item" data-website-item>
       <label>Item title<input name="itemTitle" maxlength="180" value="${escapeHtml(item.title)}"></label>
       <label>Supporting text<textarea name="itemBody" maxlength="1200" rows="2">${escapeHtml(item.body)}</textarea></label>
       <label>Label or attribution<input name="itemMeta" maxlength="180" value="${escapeHtml(item.meta)}"></label>
-      <button class="action secondary" type="button" data-website-item-remove>Remove item</button>
+      <button class="action secondary" type="button" data-website-item-remove ${busy ? 'disabled' : ''}>Remove item</button>
     </div>`).join('');
     return `<fieldset class="card website-block" data-website-block data-block-id="${escapeHtml(block.id)}">
       <div class="website-block-heading">
         <div><p class="muted">Section ${index + 1}</p><h3>${escapeHtml(block.type.replaceAll('-', ' '))}</h3></div>
         <div class="website-block-actions">
-          <button class="action secondary" type="button" data-website-action="move-block" data-url="/api/websites/${encodeURIComponent(website.id)}/pages/${encodeURIComponent(page.id)}/blocks/${encodeURIComponent(block.id)}/move" data-direction="up" data-version="${website.version}" ${index === 0 ? 'disabled' : ''} aria-label="Move section up">↑</button>
-          <button class="action secondary" type="button" data-website-action="move-block" data-url="/api/websites/${encodeURIComponent(website.id)}/pages/${encodeURIComponent(page.id)}/blocks/${encodeURIComponent(block.id)}/move" data-direction="down" data-version="${website.version}" ${index === page.draftBlocks.length - 1 ? 'disabled' : ''} aria-label="Move section down">↓</button>
-          <button class="action danger" type="button" data-website-action="remove-block" data-url="/api/websites/${encodeURIComponent(website.id)}/pages/${encodeURIComponent(page.id)}/blocks/${encodeURIComponent(block.id)}" data-version="${website.version}">Remove section</button>
+          <button class="action secondary" type="button" data-website-action="move-block" data-url="/api/websites/${encodeURIComponent(website.id)}/pages/${encodeURIComponent(page.id)}/blocks/${encodeURIComponent(block.id)}/move" data-direction="up" data-version="${website.version}" ${busy || index === 0 ? 'disabled' : ''} aria-label="Move section up">↑</button>
+          <button class="action secondary" type="button" data-website-action="move-block" data-url="/api/websites/${encodeURIComponent(website.id)}/pages/${encodeURIComponent(page.id)}/blocks/${encodeURIComponent(block.id)}/move" data-direction="down" data-version="${website.version}" ${busy || index === page.draftBlocks.length - 1 ? 'disabled' : ''} aria-label="Move section down">↓</button>
+          <button class="action danger" type="button" data-website-action="remove-block" data-url="/api/websites/${encodeURIComponent(website.id)}/pages/${encodeURIComponent(page.id)}/blocks/${encodeURIComponent(block.id)}" data-version="${website.version}" ${busy ? 'disabled' : ''}>Remove section</button>
         </div>
       </div>
       <input type="hidden" name="type" value="${escapeHtml(block.type)}">
@@ -78,7 +78,7 @@ function blockEditor(website: Website, page: WebsitePage): string {
       </div>
       <label>Image URL (HTTPS)<input name="imageUrl" type="url" maxlength="2048" value="${escapeHtml(block.imageUrl)}" placeholder="https://…"></label>
       <div data-website-items>${items}</div>
-      <button class="action secondary" type="button" data-website-item-add>Add content item</button>
+      <button class="action secondary" type="button" data-website-item-add ${busy ? 'disabled' : ''}>Add content item</button>
     </fieldset>`;
   }).join('');
 }
@@ -151,7 +151,10 @@ function builderPage(
   const editor = selectedPage
     ? `<section class="card">
         <div class="workspace-section-heading"><div><p class="muted">Page editor</p><h2>${escapeHtml(selectedPage.title)}</h2></div>
-          <a class="action secondary" href="/dashboard/instances/${encodeURIComponent(website.instanceId)}/website/preview/${encodeURIComponent(selectedPage.id)}" target="_blank" rel="noopener">Preview draft</a>
+          <div class="website-block-actions">
+            <a class="action secondary" href="/dashboard/instances/${encodeURIComponent(website.instanceId)}/website/preview/${encodeURIComponent(selectedPage.id)}" target="_blank" rel="noopener">Preview draft</a>
+            ${selectedPage.slug === 'home' ? '' : `<button class="action danger" type="button" data-website-action="delete-page" data-url="/api/websites/${encodeURIComponent(website.id)}/pages/${encodeURIComponent(selectedPage.id)}" data-version="${website.version}" ${busy ? 'disabled' : ''}>Delete page</button>`}
+          </div>
         </div>
         <form data-website-page-form action="/api/websites/${encodeURIComponent(website.id)}/pages/${encodeURIComponent(selectedPage.id)}">
           <input type="hidden" name="expectedVersion" value="${website.version}">
@@ -161,7 +164,7 @@ function builderPage(
           </div>
           <label>Search title<input name="metaTitle" maxlength="160" value="${escapeHtml(selectedPage.metaTitle)}"></label>
           <label>Search description<textarea name="metaDescription" maxlength="320" rows="2">${escapeHtml(selectedPage.metaDescription)}</textarea></label>
-          ${blockEditor(website, selectedPage)}
+          ${blockEditor(website, selectedPage, busy)}
           <button class="action" type="submit" ${busy ? 'disabled' : ''}>${selectedPage.status === 'published' ? 'Save and publish changes' : 'Save page draft'}</button>
         </form>
         <div class="website-add-block">
@@ -257,6 +260,14 @@ export function registerWebsiteRoutes(
     const body = createPageBody.parse(request.body ?? {});
     const website = await websiteService.addPage(user, id, body.title, body.expectedVersion);
     reply.code(201).send({ website });
+  });
+
+  app.delete('/api/websites/:id/pages/:pageId', { preHandler: requireAuth }, async (request, reply) => {
+    const { user } = getAuth(request);
+    const { id, pageId } = pageParams.parse(request.params);
+    const body = versionBody.parse(request.body ?? {});
+    const website = await websiteService.deletePage(user, id, pageId, body.expectedVersion);
+    reply.send({ website });
   });
 
   app.patch('/api/websites/:id/pages/:pageId', { preHandler: requireAuth }, async (request, reply) => {

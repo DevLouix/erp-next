@@ -245,7 +245,7 @@ export interface EncryptedSiteBackupCredentials {
 
 // ── Backups ────────────────────────────────────────────────────────────────
 
-export const BACKUP_SCHEMA_VERSION = 4;
+export const BACKUP_SCHEMA_VERSION = 5;
 
 export interface SnapshotUser {
   id: string;
@@ -281,10 +281,23 @@ export interface SnapshotJob {
   lastError: string | null;
 }
 
+export interface SnapshotWebsite {
+  instanceSiteName: string;
+  templateId: WebsiteTemplateId;
+  title: string;
+  tagline: string;
+  accentColor: string;
+  logoUrl: string;
+  status: WebsiteStatus;
+  pages: WebsitePage[];
+  customDomain: string | null;
+}
+
 /**
  * A portable snapshot of platform state. It includes encrypted instance
  * password ciphertext for login recovery, but excludes sessions, OAuth
- * transactions and tokens so restores cannot impersonate a live session.
+ * transactions and domain-verification tokens so restores cannot impersonate
+ * a live session or reuse stale domain claims.
  */
 export interface PlatformSnapshot {
   app: 'erp-next-platform';
@@ -293,6 +306,7 @@ export interface PlatformSnapshot {
   users: SnapshotUser[];
   instances: SnapshotInstance[];
   jobs: SnapshotJob[];
+  websites: SnapshotWebsite[];
 }
 
 export interface BackupSnapshotMeta {

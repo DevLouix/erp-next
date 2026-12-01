@@ -178,11 +178,11 @@ workspace also removes its linked website site and website-domain route.
 
 Website page definitions and publishing state are stored in the platform
 PostgreSQL database; the generated HTML is written to the linked Frappe site's
-`www` directory. The portable `backup:export` snapshot currently contains
-accounts, ERP instances, and provisioning jobs, but not website definitions.
-Include the platform database and the shared Frappe `sites` volume in
-infrastructure-level backups to preserve website configuration and published
-content.
+`www` directory. Portable platform snapshots include website definitions and
+pages; restored domains require DNS verification again and are not activated
+automatically. Include the platform database and the shared Frappe `sites`
+volume in infrastructure-level backups to preserve ERP business data and
+uploaded files.
 
 ## Quick start (run the platform directly)
 

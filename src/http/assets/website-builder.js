@@ -110,6 +110,11 @@
         await request(button.dataset.url, 'POST', {
           expectedVersion: Number(button.dataset.version),
         });
+      } else if (action === 'delete-page') {
+        if (!window.confirm('Delete this page and remove its published URL?')) return;
+        await request(button.dataset.url, 'DELETE', {
+          expectedVersion: Number(button.dataset.version),
+        });
       } else if (action === 'verify-domain') {
         await request(button.dataset.url, 'POST', {});
       } else if (action === 'remove-domain' || action === 'retry-provision') {

@@ -42,7 +42,7 @@ describe('backup export', () => {
     expect(res.statusCode).toBe(403);
   });
 
-  it('includes users, instances and jobs but never sessions or tokens', async () => {
+  it('includes platform state but never sessions or domain-verification tokens', async () => {
     const ctx = await app();
     const admin = await loginAs(ctx, {
       sub: 'root',
@@ -62,6 +62,7 @@ describe('backup export', () => {
     expect((snapshot.users as unknown[]).length).toBeGreaterThanOrEqual(2);
     expect((snapshot.instances as unknown[]).length).toBe(1);
     expect((snapshot.jobs as unknown[]).length).toBe(1);
+    expect(snapshot.websites).toEqual([]);
     const snapshotInstance = (snapshot.instances as Array<Record<string, unknown>>)[0];
     expect(snapshotInstance?.adminPasswordCiphertext).toBeTypeOf('string');
     expect(snapshotInstance?.adminPasswordCiphertext).not.toContain('secure-test-password');
@@ -267,6 +268,83 @@ describe('restore onto another instance', () => {
 
     const job = await target.store.findLatestJobForInstance(list.json().instances[0].id);
     expect(job?.status).toBe('queued');
+  });
+
+  it('restores website pages and makes custom domains require fresh verification', async () => {
+    const source = await app();
+    const sourceAdmin = await loginAs(source, {
+      sub: 'root',
+      email: 'root@example.test',
+      role: 'platform-admin',
+    });
+    const alice = await loginAs(source, { sub: 'alice', email: 'alice@example.test' });
+    const createdInstance = await source.app.inject({
+      method: 'POST',
+      url: '/api/instances',
+      headers: { cookie: alice.cookie },
+      payload: createPayload('Acme Corp'),
+    });
+    const sourceInstance = createdInstance.json().instance;
+    await source.store.updateInstance(sourceInstance.id, { status: 'ready' });
+    await source.store.completeJob((await source.store.findLatestJobForInstance(sourceInstance.id))!.id);
+
+    const createdWebsite = await source.app.inject({
+      method: 'POST',
+      url: `/api/instances/${encodeURIComponent(sourceInstance.id)}/website`,
+      headers: { cookie: alice.cookie },
+      payload: { templateId: 'professional-services' },
+    });
+    const sourceWebsite = createdWebsite.json().website;
+    const pages = sourceWebsite.pages.map((page: { slug: string; draftBlocks: unknown[] }) => (
+      page.slug === 'home'
+        ? {
+            ...page,
+            status: 'published',
+            publishedBlocks: page.draftBlocks,
+            publishedAt: new Date(),
+          }
+        : page
+    ));
+    await source.store.updateWebsite(sourceWebsite.id, {
+      pages,
+      status: 'published',
+      customDomain: 'www.acme.com',
+      customDomainVerificationToken: 'source-verification-token',
+      customDomainStatus: 'active',
+      customDomainCreatedAt: new Date(),
+      customDomainVerifiedAt: new Date(),
+    });
+    const snapshot = await exportSnapshot(source, sourceAdmin.cookie);
+    expect(snapshot.websites).toHaveLength(1);
+    expect(JSON.stringify(snapshot)).not.toContain('source-verification-token');
+
+    const target = await app();
+    const targetAdmin = await loginAs(target, {
+      sub: 'root',
+      email: 'root@example.test',
+      role: 'platform-admin',
+    });
+    const imported = await target.app.inject({
+      method: 'POST',
+      url: '/api/admin/backup/import',
+      headers: { cookie: targetAdmin.cookie },
+      payload: { snapshot, dryRun: false },
+    });
+    expect(imported.statusCode).toBe(200);
+    expect(imported.json().summary.websites).toEqual({ created: 1, updated: 0 });
+    expect(imported.json().summary.websiteSitesQueued).toBe(1);
+
+    const targetInstance = await target.store.findInstanceBySiteName(sourceInstance.siteName);
+    const targetWebsite = await target.store.findWebsiteByInstanceId(targetInstance!.id);
+    expect(targetWebsite?.status).toBe('published');
+    expect(targetWebsite?.pages.find((page) => page.slug === 'home')?.status).toBe('published');
+    expect(targetWebsite?.siteStatus).toBe('queued');
+    expect(targetWebsite?.customDomain).toBe('www.acme.com');
+    expect(targetWebsite?.customDomainStatus).toBe('pending');
+    expect(targetWebsite?.customDomainVerifiedAt).toBeNull();
+    expect(targetWebsite?.customDomainVerificationToken).not.toBe('source-verification-token');
+    expect((await target.store.findLatestJobForInstance(targetInstance!.id))?.type)
+      .toBe('website-provision');
   });
 
   it('does not mutate on a dry run', async () => {

@@ -68,6 +68,12 @@ Dokploy's existing dynamic directory into the worker:
 Traefik mounts that host directory read-only at the same container path. Route
 generation only uses files named `custom-domain-<sha256>.yml`.
 
+If the worker logs `EACCES: permission denied, mkdir '/var/lib/erpnext'`,
+rebuild `platform-worker` so its image includes a writable route-directory
+parent. With the Dokploy overlay, also verify the shared host directory is
+owned by UID/GID `1000:0` and the overlay is active; a bind mount replaces the
+image directory's permissions.
+
 **Future constraint:** Do not give the worker ownership of an unrelated
 topology. Changes here require an explicit directory-layout review.
 

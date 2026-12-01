@@ -1,0 +1,298 @@
+import type {
+  ArchitectureOverview,
+  AuditLogEntry,
+  BackupSnapshotMeta,
+  ImportSummary,
+  Instance,
+  ProvisioningJob,
+  SiteBackup,
+  SiteBackupSettings,
+  User,
+  UserRole,
+  Website,
+  WebsitePage,
+  WebsiteTemplateId,
+} from '../shared/types.js';
+
+let activeOperatorUserId = 'usr_admin_1';
+
+export function setActiveOperatorUserId(userId: string): void {
+  activeOperatorUserId = userId;
+}
+
+export function getActiveOperatorUserId(): string {
+  return activeOperatorUserId;
+}
+
+export class ApiClientError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly fieldErrors?: Record<string, string>;
+
+  constructor(
+    message: string,
+    status: number,
+    code = 'API_ERROR',
+    fieldErrors?: Record<string, string>,
+  ) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.fieldErrors = fieldErrors;
+  }
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  headers.set('x-operator-user-id', activeOperatorUserId);
+  if (init.body && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+
+  const res = await fetch(path, { ...init, headers });
+  if (res.status === 204) {
+    return undefined as T;
+  }
+
+  const data = (await res.json().catch(() => ({}))) as {
+    error?: { code?: string; message?: string; fieldErrors?: Record<string, string> };
+  };
+
+  if (!res.ok) {
+    throw new ApiClientError(
+      data.error?.message ?? `Request failed (${res.status})`,
+      res.status,
+      data.error?.code,
+      data.error?.fieldErrors,
+    );
+  }
+  return data as T;
+}
+
+export const api = {
+  getSession: () =>
+    request<{ user: User; availableOperators: User[]; baseDomain: string }>('/api/session'),
+
+  getArchitecture: () => request<ArchitectureOverview>('/api/architecture'),
+
+  listInstances: () => request<{ instances: Instance[] }>('/api/instances'),
+
+  getInstanceDetail: (id: string) =>
+    request<{
+      instance: Instance;
+      latestJob: ProvisioningJob | null;
+      website: Website | null;
+      backups: SiteBackup[];
+    }>(`/api/instances/${encodeURIComponent(id)}`),
+
+  createInstance: (
+    body: { companyName: string; adminPassword: string; confirmAdminPassword: string },
+    idempotencyKey?: string,
+  ) =>
+    request<{ instance: Instance }>('/api/instances', {
+      method: 'POST',
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+      body: JSON.stringify(body),
+    }),
+
+  renameInstance: (id: string, companyName: string) =>
+    request<{ instance: Instance }>(`/api/instances/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ companyName }),
+    }),
+
+  revealCredentials: (id: string) =>
+    request<{ credentials: { username: 'Administrator'; password: string } }>(
+      `/api/instances/${encodeURIComponent(id)}/credentials`,
+      { cache: 'no-store' },
+    ),
+
+  rotateCredentials: (
+    id: string,
+    body: { adminPassword: string; confirmAdminPassword: string },
+  ) =>
+    request<{ instance: Instance }>(`/api/instances/${encodeURIComponent(id)}/credentials`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  attachInstanceDomain: (id: string, domain: string) =>
+    request<{ instance: Instance }>(`/api/instances/${encodeURIComponent(id)}/domain`, {
+      method: 'POST',
+      body: JSON.stringify({ domain }),
+    }),
+
+  verifyInstanceDomain: (id: string) =>
+    request<{ instance: Instance }>(`/api/instances/${encodeURIComponent(id)}/domain/verify`, {
+      method: 'POST',
+    }),
+
+  detachInstanceDomain: (id: string) =>
+    request<{ instance: Instance }>(`/api/instances/${encodeURIComponent(id)}/domain`, {
+      method: 'DELETE',
+    }),
+
+  retryInstance: (id: string) =>
+    request<{ instance: Instance }>(`/api/instances/${encodeURIComponent(id)}/retry`, {
+      method: 'POST',
+    }),
+
+  stopProvisioning: (id: string) =>
+    request<{ instance: Instance }>(
+      `/api/instances/${encodeURIComponent(id)}/stop-provisioning`,
+      { method: 'POST' },
+    ),
+
+  deleteInstance: (id: string, confirmSiteName: string) =>
+    request<{ instance: Instance }>(`/api/instances/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      body: JSON.stringify({ confirmSiteName }),
+    }),
+
+  requestSiteBackup: (instanceId: string) =>
+    request<{ backup: SiteBackup }>(`/api/instances/${encodeURIComponent(instanceId)}/backups`, {
+      method: 'POST',
+    }),
+
+  requestSiteRestore: (instanceId: string, backupId: string, confirmSiteName: string) =>
+    request<{ status: string }>(`/api/instances/${encodeURIComponent(instanceId)}/backups/restore`, {
+      method: 'POST',
+      body: JSON.stringify({ backupId, confirmSiteName }),
+    }),
+
+  listVisibleSiteBackups: () => request<{ backups: SiteBackup[] }>('/api/site-backups'),
+
+  listWebsites: () => request<{ websites: Website[] }>('/api/websites'),
+
+  createWebsite: (instanceId: string, templateId: WebsiteTemplateId) =>
+    request<{ website: Website }>(`/api/instances/${encodeURIComponent(instanceId)}/website`, {
+      method: 'POST',
+      body: JSON.stringify({ templateId }),
+    }),
+
+  switchWebsiteTemplate: (
+    websiteId: string,
+    templateId: WebsiteTemplateId,
+    expectedVersion: number,
+  ) =>
+    request<{ website: Website }>(`/api/websites/${encodeURIComponent(websiteId)}/template`, {
+      method: 'POST',
+      body: JSON.stringify({ templateId, expectedVersion }),
+    }),
+
+  updateWebsiteSettings: (
+    websiteId: string,
+    settings: {
+      title: string;
+      tagline: string;
+      accentColor: string;
+      logoUrl: string;
+      expectedVersion: number;
+    },
+  ) =>
+    request<{ website: Website }>(`/api/websites/${encodeURIComponent(websiteId)}/settings`, {
+      method: 'PATCH',
+      body: JSON.stringify(settings),
+    }),
+
+  updateWebsitePages: (websiteId: string, pages: WebsitePage[], expectedVersion: number) =>
+    request<{ website: Website }>(`/api/websites/${encodeURIComponent(websiteId)}/pages`, {
+      method: 'PUT',
+      body: JSON.stringify({ pages, expectedVersion }),
+    }),
+
+  publishWebsite: (websiteId: string, expectedVersion: number) =>
+    request<{ website: Website }>(`/api/websites/${encodeURIComponent(websiteId)}/publish`, {
+      method: 'POST',
+      body: JSON.stringify({ expectedVersion }),
+    }),
+
+  attachWebsiteDomain: (websiteId: string, domain: string) =>
+    request<{ website: Website }>(`/api/websites/${encodeURIComponent(websiteId)}/domain`, {
+      method: 'POST',
+      body: JSON.stringify({ domain }),
+    }),
+
+  verifyWebsiteDomain: (websiteId: string) =>
+    request<{ website: Website }>(
+      `/api/websites/${encodeURIComponent(websiteId)}/domain/verify`,
+      { method: 'POST' },
+    ),
+
+  detachWebsiteDomain: (websiteId: string) =>
+    request<{ website: Website }>(`/api/websites/${encodeURIComponent(websiteId)}/domain`, {
+      method: 'DELETE',
+    }),
+
+  addWebsiteAlias: (websiteId: string, domain: string) =>
+    request<{ website: Website }>(`/api/websites/${encodeURIComponent(websiteId)}/aliases`, {
+      method: 'POST',
+      body: JSON.stringify({ domain }),
+    }),
+
+  verifyWebsiteAlias: (websiteId: string, aliasId: string) =>
+    request<{ website: Website }>(
+      `/api/websites/${encodeURIComponent(websiteId)}/aliases/${encodeURIComponent(aliasId)}/verify`,
+      { method: 'POST' },
+    ),
+
+  removeWebsiteAlias: (websiteId: string, aliasId: string) =>
+    request<{ website: Website }>(
+      `/api/websites/${encodeURIComponent(websiteId)}/aliases/${encodeURIComponent(aliasId)}`,
+      { method: 'DELETE' },
+    ),
+
+  getSiteBackupSettings: () =>
+    request<{ settings: SiteBackupSettings }>('/api/admin/site-backup-settings'),
+
+  updateSiteBackupSettings: (body: {
+    automaticEnabled: boolean;
+    intervalHours: 24 | 168;
+    s3Endpoint: string | null;
+    s3Bucket: string | null;
+    s3Region: string | null;
+    s3AccessKeyId?: string;
+    s3SecretAccessKey?: string;
+    clearS3Credentials?: boolean;
+  }) =>
+    request<{ settings: SiteBackupSettings }>('/api/admin/site-backup-settings', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+
+  listSnapshots: () => request<{ backups: BackupSnapshotMeta[] }>('/api/admin/backup'),
+
+  createSnapshot: (label: string | null) =>
+    request<{ backup: BackupSnapshotMeta }>('/api/admin/backup', {
+      method: 'POST',
+      body: JSON.stringify({ label }),
+    }),
+
+  deleteSnapshot: (id: string) =>
+    request<void>(`/api/admin/backup/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  importSnapshot: (snapshot: unknown, dryRun: boolean, baseDomainOverride: string | null) =>
+    request<{ summary: ImportSummary }>('/api/admin/backup/import', {
+      method: 'POST',
+      body: JSON.stringify({ snapshot, dryRun, baseDomainOverride }),
+    }),
+
+  listAdminUsers: () => request<{ users: User[] }>('/api/admin/users'),
+
+  setUserRole: (id: string, role: UserRole) =>
+    request<{ user: User }>(`/api/admin/users/${encodeURIComponent(id)}/role`, {
+      method: 'POST',
+      body: JSON.stringify({ role }),
+    }),
+
+  setUserDisabled: (id: string, disabled: boolean) =>
+    request<{ user: User }>(`/api/admin/users/${encodeURIComponent(id)}/disabled`, {
+      method: 'POST',
+      body: JSON.stringify({ disabled }),
+    }),
+
+  listAdminJobs: () => request<{ jobs: ProvisioningJob[] }>('/api/admin/jobs'),
+
+  listAuditLog: (limit = 100) =>
+    request<{ entries: AuditLogEntry[] }>(`/api/admin/audit?limit=${limit}`),
+};

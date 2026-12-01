@@ -1,0 +1,6 @@
+{
+  "name": "ERPNext Control Plane",
+  "description": "Unified multi-tenant ERPNext provisioning platform, website builder, backup recovery, and event-driven module architecture.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

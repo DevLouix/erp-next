@@ -1,0 +1,443 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  Archive,
+  CloudUpload,
+  Download,
+  FileJson,
+  HardDrive,
+  Plus,
+  Trash2,
+} from 'lucide-react';
+import type {
+  BackupSnapshotMeta,
+  ImportSummary,
+  SiteBackup,
+  SiteBackupSettings,
+  User,
+} from '../../shared/types.js';
+import { api, ApiClientError } from '../api.js';
+import { StatusText } from '../components/StatusText.js';
+
+interface BackupsPageProps {
+  currentUser: User;
+}
+
+export function BackupsPage({ currentUser }: BackupsPageProps) {
+  const isAdmin = currentUser.role === 'admin';
+  const [siteBackups, setSiteBackups] = useState<SiteBackup[]>([]);
+  const [settings, setSettings] = useState<SiteBackupSettings | null>(null);
+  const [snapshots, setSnapshots] = useState<BackupSnapshotMeta[]>([]);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  // S3 Form
+  const [automaticEnabled, setAutomaticEnabled] = useState(true);
+  const [intervalHours, setIntervalHours] = useState<24 | 168>(24);
+  const [s3Endpoint, setS3Endpoint] = useState('');
+  const [s3Bucket, setS3Bucket] = useState('');
+  const [s3Region, setS3Region] = useState('');
+  const [s3AccessKeyId, setS3AccessKeyId] = useState('');
+  const [s3SecretAccessKey, setS3SecretAccessKey] = useState('');
+
+  // Snapshot Form
+  const [snapshotLabel, setSnapshotLabel] = useState('');
+  const [importJson, setImportJson] = useState('');
+  const [baseDomainOverride, setBaseDomainOverride] = useState('');
+  const [importSummary, setImportSummary] = useState<ImportSummary | null>(null);
+
+  const loadAll = useCallback(async () => {
+    try {
+      const bRes = await api.listVisibleSiteBackups();
+      setSiteBackups(bRes.backups);
+      if (isAdmin) {
+        const [sRes, snapRes] = await Promise.all([
+          api.getSiteBackupSettings(),
+          api.listSnapshots(),
+        ]);
+        setSettings(sRes.settings);
+        setAutomaticEnabled(sRes.settings.automaticEnabled);
+        setIntervalHours(sRes.settings.intervalHours);
+        setS3Endpoint(sRes.settings.s3Endpoint ?? '');
+        setS3Bucket(sRes.settings.s3Bucket ?? '');
+        setS3Region(sRes.settings.s3Region ?? '');
+        setSnapshots(snapRes.backups);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load backup inventory');
+    }
+  }, [isAdmin]);
+
+  useEffect(() => {
+    void loadAll();
+  }, [loadAll]);
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await api.updateSiteBackupSettings({
+        automaticEnabled,
+        intervalHours,
+        s3Endpoint: s3Endpoint || null,
+        s3Bucket: s3Bucket || null,
+        s3Region: s3Region || null,
+        s3AccessKeyId: s3AccessKeyId || undefined,
+        s3SecretAccessKey: s3SecretAccessKey || undefined,
+      });
+      setSettings(res.settings);
+      setS3AccessKeyId('');
+      setS3SecretAccessKey('');
+      setNotice('Automated backup policy and S3 target updated.');
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.message : 'Failed to save backup settings');
+    }
+  };
+
+  const handleCreateSnapshot = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    try {
+      await api.createSnapshot(snapshotLabel || null);
+      setSnapshotLabel('');
+      setNotice('Stored new platform state snapshot.');
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.message : 'Snapshot creation failed');
+    }
+  };
+
+  const handleImport = async (dryRun: boolean) => {
+    setError(null);
+    setNotice(null);
+    try {
+      const parsed = JSON.parse(importJson);
+      const res = await api.importSnapshot(parsed, dryRun, baseDomainOverride || null);
+      setImportSummary(res.summary);
+      setNotice(
+        dryRun
+          ? 'Dry run validation completed without mutating state.'
+          : 'Platform snapshot merged cleanly.',
+      );
+      if (!dryRun) await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Invalid snapshot JSON');
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {notice && (
+        <div className="p-3.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 text-xs text-emerald-800 dark:text-emerald-300">
+          {notice}
+        </div>
+      )}
+      {error && (
+        <div className="p-3.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
+          {error}
+        </div>
+      )}
+
+      {/* Site Backups Archive */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Full-Site Bench Backups & Pre-Deletion Archives
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Includes MariaDB SQL dumps, public/private files, and site_config.json manifests.
+            </p>
+          </div>
+          <span className="text-xs font-mono text-slate-500 tabular-nums">
+            {siteBackups.length} archive(s)
+          </span>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="border-b border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-500 dark:text-slate-400">
+                <th className="py-3 px-6">Workspace Site</th>
+                <th className="py-3 px-4">Status</th>
+                <th className="py-3 px-4">Artifacts</th>
+                <th className="py-3 px-4 text-right">Total Size</th>
+                <th className="py-3 px-6 text-right">Captured</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
+              {siteBackups.map((b) => {
+                const totalMb =
+                  b.parts.reduce((acc, p) => acc + p.sizeBytes, 0) / (1024 * 1024);
+                return (
+                  <tr key={b.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                    <td className="py-3.5 px-6">
+                      <div className="font-mono font-medium text-slate-900 dark:text-slate-100">
+                        {b.siteName}
+                      </div>
+                      <div className="text-slate-500 font-mono">{b.id}</div>
+                    </td>
+                    <td className="py-3.5 px-4">
+                      <StatusText status={b.status} />
+                    </td>
+                    <td className="py-3.5 px-4">
+                      <div className="flex flex-wrap gap-2">
+                        {b.parts.map((part) => (
+                          <a
+                            key={part.kind}
+                            href={`/api/site-backups/${encodeURIComponent(b.id)}/files/${part.kind}`}
+                            className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 hover:underline font-mono"
+                          >
+                            <Download className="w-3 h-3" />
+                            {part.kind}
+                          </a>
+                        ))}
+                      </div>
+                    </td>
+                    <td className="py-3.5 px-4 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                      {totalMb.toFixed(2)} MB
+                    </td>
+                    <td className="py-3.5 px-6 text-right font-mono tabular-nums text-slate-500">
+                      {new Date(b.createdAt).toLocaleString()}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {isAdmin && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          {/* S3 Off-Host Backup Policy */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <CloudUpload className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Off-Host S3 Backup Schedule
+                </h3>
+              </div>
+              {settings && (
+                <span className="text-xs text-slate-500 font-mono">
+                  {settings.s3CredentialsConfigured ? 'Credentials encrypted' : 'No S3 keys'}
+                </span>
+              )}
+            </div>
+
+            <form onSubmit={handleSaveSettings} className="space-y-3.5">
+              <div className="flex items-center justify-between py-2 border-b border-slate-200 dark:border-slate-800">
+                <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Automatic scheduled backups
+                </label>
+                <input
+                  type="checkbox"
+                  checked={automaticEnabled}
+                  onChange={(e) => setAutomaticEnabled(e.target.checked)}
+                  className="w-4 h-4 accent-emerald-700"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs text-slate-500 mb-1">Cadence</label>
+                  <select
+                    value={intervalHours}
+                    onChange={(e) => setIntervalHours(Number(e.target.value) as 24 | 168)}
+                    className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                  >
+                    <option value={24}>Daily (every 24 hours)</option>
+                    <option value={168}>Weekly (every 7 days)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-500 mb-1">S3 Region</label>
+                  <input
+                    type="text"
+                    value={s3Region}
+                    onChange={(e) => setS3Region(e.target.value)}
+                    placeholder="eu-central-1"
+                    className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs text-slate-500 mb-1">S3 Endpoint</label>
+                  <input
+                    type="text"
+                    value={s3Endpoint}
+                    onChange={(e) => setS3Endpoint(e.target.value)}
+                    placeholder="https://s3.eu-central-1.amazonaws.com"
+                    className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-500 mb-1">Bucket Name</label>
+                  <input
+                    type="text"
+                    value={s3Bucket}
+                    onChange={(e) => setS3Bucket(e.target.value)}
+                    placeholder="erpnext-platform-archives"
+                    className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <input
+                  type="text"
+                  value={s3AccessKeyId}
+                  onChange={(e) => setS3AccessKeyId(e.target.value)}
+                  placeholder="Rotate S3 Access Key ID (optional)"
+                  className="px-3 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                />
+                <input
+                  type="password"
+                  value={s3SecretAccessKey}
+                  onChange={(e) => setS3SecretAccessKey(e.target.value)}
+                  placeholder="Rotate S3 Secret Key (optional)"
+                  className="px-3 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                />
+              </div>
+
+              <button
+                type="submit"
+                className="px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors"
+              >
+                Save Backup Policy
+              </button>
+            </form>
+          </div>
+
+          {/* Platform State Snapshots */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <HardDrive className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Control Plane Snapshots (JSON)
+                </h3>
+              </div>
+              <a
+                href="/api/admin/backup/export"
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:underline"
+              >
+                <FileJson className="w-3.5 h-3.5" />
+                Export Live State
+              </a>
+            </div>
+
+            <form onSubmit={handleCreateSnapshot} className="flex gap-2">
+              <input
+                type="text"
+                value={snapshotLabel}
+                onChange={(e) => setSnapshotLabel(e.target.value)}
+                placeholder="Snapshot label (e.g. Pre-upgrade v2.0)"
+                className="flex-1 px-3 py-2 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+              />
+              <button
+                type="submit"
+                className="inline-flex items-center gap-1 px-3.5 py-2 text-xs font-medium text-white bg-slate-900 dark:bg-slate-100 dark:text-slate-900 rounded-lg whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Save Snapshot
+              </button>
+            </form>
+
+            <div className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-lg">
+              {snapshots.map((snap) => (
+                <div
+                  key={snap.id}
+                  className="flex items-center justify-between p-3 text-xs"
+                >
+                  <div>
+                    <div className="font-medium text-slate-900 dark:text-slate-100">
+                      {snap.label || snap.id}
+                    </div>
+                    <div className="text-slate-500 font-mono tabular-nums mt-0.5">
+                      v{snap.schemaVersion} · {snap.counts.instances ?? 0} workspaces ·{' '}
+                      {new Date(snap.createdAt).toLocaleDateString()}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <a
+                      href={`/api/admin/backup/${encodeURIComponent(snap.id)}/download`}
+                      className="p-1.5 text-slate-500 hover:text-emerald-700"
+                      aria-label="Download snapshot"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                    </a>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await api.deleteSnapshot(snap.id);
+                        await loadAll();
+                      }}
+                      className="p-1.5 text-slate-400 hover:text-red-600"
+                      aria-label="Delete snapshot"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Snapshot Merge / Dry-Run Import */}
+            <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+              <div className="flex items-center gap-2">
+                <Archive className="w-3.5 h-3.5 text-slate-500" />
+                <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Import / Merge Snapshot JSON
+                </span>
+              </div>
+              <textarea
+                rows={3}
+                value={importJson}
+                onChange={(e) => setImportJson(e.target.value)}
+                placeholder='Paste exported JSON snapshot {"app": "erp-next-platform", ...}'
+                className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+              />
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={baseDomainOverride}
+                  onChange={(e) => setBaseDomainOverride(e.target.value)}
+                  placeholder="Optional base-domain override (e.g. staging.erp.io)"
+                  className="flex-1 px-3 py-1.5 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                />
+                <button
+                  type="button"
+                  disabled={!importJson.trim()}
+                  onClick={() => void handleImport(true)}
+                  className="px-3 py-1.5 text-xs font-medium border border-slate-300 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 whitespace-nowrap"
+                >
+                  Dry Run
+                </button>
+                <button
+                  type="button"
+                  disabled={!importJson.trim()}
+                  onClick={() => void handleImport(false)}
+                  className="px-3 py-1.5 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg disabled:opacity-40 whitespace-nowrap"
+                >
+                  Import & Merge
+                </button>
+              </div>
+              {importSummary && (
+                <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-mono">
+                  {importSummary.dryRun ? '[DRY RUN] ' : ''}Users +{importSummary.usersCreated}/~
+                  {importSummary.usersUpdated} · Workspaces +{importSummary.instancesCreated}/~
+                  {importSummary.instancesUpdated} · Websites {importSummary.websitesSynced}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -532,8 +532,8 @@ export default function App() {
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex overflow-x-hidden">
       {/* Desktop Sidebar (248px) */}
-      <aside className="hidden md:flex md:w-[248px] md:shrink-0 md:flex-col bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800">
-        <div className="h-16 px-5 flex items-center gap-3 border-b border-slate-200 dark:border-slate-800">
+      <aside className="hidden md:flex md:w-[248px] md:shrink-0 md:flex-col sticky top-0 h-screen bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800">
+        <div className="h-16 px-5 flex items-center gap-3 border-b border-slate-200 dark:border-slate-800 shrink-0">
           <div className="w-8 h-8 rounded-lg bg-emerald-700 text-white flex items-center justify-center shrink-0">
             <svg
               viewBox="0 0 24 24"
@@ -548,7 +548,7 @@ export default function App() {
           </span>
         </div>
 
-        <nav className="flex-1 px-3 py-4 space-y-1" aria-label="Primary navigation">
+        <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto" aria-label="Primary navigation">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = route === item.id;
@@ -572,7 +572,7 @@ export default function App() {
           })}
         </nav>
 
-        <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+        <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-2.5 shrink-0 bg-white dark:bg-slate-900">
           {authMode === 'truemoi-oauth' ? (
             <div className="space-y-1">
               <div className="flex items-center justify-between gap-2 text-xs">

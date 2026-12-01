@@ -1,3 +1,4 @@
+import { normalizeWebsitePages } from '../../shared/templates.js';
 import type { Instance, ProvisioningJob, SiteBackupPart } from '../../shared/types.js';
 import { decryptCredential } from '../core/crypto.js';
 import { renderFrappeWebsitePage } from '../websites/renderer.js';
@@ -434,7 +435,8 @@ export class WebsitePublishHandler implements JobHandler {
     if (!website) return;
 
     if (ctx.bench) {
-      const renderedPages = website.pages.map((page) =>
+      const normalizedPages = normalizeWebsitePages(website.pages);
+      const renderedPages = normalizedPages.map((page) =>
         renderFrappeWebsitePage(website, page, website.customDomain ?? website.hostname),
       );
       await ctx.bench.publishWebsite(website.siteName, renderedPages);

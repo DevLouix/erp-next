@@ -30,6 +30,7 @@ import type { BackupService } from '../services/backupService.js';
 import type { InstanceService } from '../services/instanceService.js';
 import type { WebhookService } from '../services/webhookService.js';
 import type { WebsiteService } from '../services/websiteService.js';
+import { normalizeWebsitePages } from '../../shared/templates.js';
 import { renderWebsitePage } from '../websites/renderer.js';
 
 export interface RuntimeCapabilities {
@@ -565,11 +566,12 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
     wrap(async (req, res) => {
       const actor = await resolveActor(req);
       const website = await deps.websiteService.getFor(actor, req.params.id);
+      const pages = normalizeWebsitePages(website.pages);
       const slug = typeof req.query.slug === 'string' ? req.query.slug : 'home';
       const page =
-        website.pages.find((p) => p.slug === slug) ??
-        website.pages.find((p) => p.slug === 'home') ??
-        website.pages[0];
+        pages.find((p) => p.slug === slug) ??
+        pages.find((p) => p.slug === 'home') ??
+        pages[0];
       if (!page) throw new NotFoundError('Website page not found');
       const html = renderWebsitePage(
         website,
@@ -588,10 +590,11 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
     wrap(async (req, res) => {
       const actor = await resolveActor(req);
       const website = await deps.websiteService.getFor(actor, req.params.id);
+      const pages = normalizeWebsitePages(website.pages);
       const page =
-        website.pages.find((p) => p.slug === req.params.slug) ??
-        website.pages.find((p) => p.slug === 'home') ??
-        website.pages[0];
+        pages.find((p) => p.slug === req.params.slug) ??
+        pages.find((p) => p.slug === 'home') ??
+        pages[0];
       if (!page) throw new NotFoundError('Website page not found');
       const html = renderWebsitePage(
         website,

@@ -19,7 +19,7 @@ import type {
   WebsitePage,
   WebsiteTemplateId,
 } from '../../shared/types.js';
-import { listWebsiteTemplates, newWebsiteBlock } from '../../shared/templates.js';
+import { listWebsiteTemplates, newWebsiteBlock, normalizeWebsitePages } from '../../shared/templates.js';
 import { WEBSITE_BLOCK_TYPES } from '../../shared/validation.js';
 import { api, ApiClientError } from '../api.js';
 import { StatusText } from '../components/StatusText.js';
@@ -70,18 +70,23 @@ export function WebsiteBuilderPage({
 
   useEffect(() => {
     if (website) {
-      setTitle(website.title);
-      setTagline(website.tagline);
-      setAccentColor(website.accentColor);
-      setLogoUrl(website.logoUrl);
-      setPages(website.pages);
+      const normalizedPages = normalizeWebsitePages(website.pages);
+      setTitle(website.title ?? '');
+      setTagline(website.tagline ?? '');
+      setAccentColor(website.accentColor || '#1F5E43');
+      setLogoUrl(website.logoUrl ?? '');
+      setPages(normalizedPages);
       setActivePageId((prev) =>
-        website.pages.some((p) => p.id === prev) ? prev : website.pages[0]?.id ?? '',
+        normalizedPages.some((p) => p.id === prev) ? prev : normalizedPages[0]?.id ?? '',
       );
     }
   }, [website]);
 
   const activePage = pages.find((p) => p.id === activePageId) ?? pages[0] ?? null;
+  const domainAliases = Array.isArray(website?.domainAliases) ? website.domainAliases : [];
+  const sitePublicPath = website
+    ? `/sites/${encodeURIComponent(website.slug)}${activePage?.slug && activePage.slug !== 'home' ? `/${encodeURIComponent(activePage.slug)}` : ''}`
+    : '';
   const templates = listWebsiteTemplates();
 
   const run = async (fn: () => Promise<void>, okMessage: string) => {
@@ -130,7 +135,7 @@ export function WebsiteBuilderPage({
       block.items = [{ title: 'New highlight item', body: 'Describe the outcome or specification.', meta: '' }];
     }
     setPages(
-      pages.map((p) => (p.id === activePage.id ? { ...p, blocks: [...p.blocks, block] } : p)),
+      pages.map((p) => (p.id === activePage.id ? { ...p, blocks: [...(p.blocks ?? []), block] } : p)),
     );
   };
 
@@ -144,7 +149,7 @@ export function WebsiteBuilderPage({
         p.id === activePage.id
           ? {
               ...p,
-              blocks: p.blocks.map((b) => (b.id === blockId ? { ...b, ...patch } : b)),
+              blocks: (p.blocks ?? []).map((b) => (b.id === blockId ? { ...b, ...patch } : b)),
             }
           : p,
       ),
@@ -158,9 +163,9 @@ export function WebsiteBuilderPage({
         p.id === activePage.id
           ? {
               ...p,
-              blocks: p.blocks.map((b) =>
+              blocks: (p.blocks ?? []).map((b) =>
                 b.id === blockId
-                  ? { ...b, items: [...b.items, { title: 'Item title', body: 'Item description', meta: '' }] }
+                  ? { ...b, items: [...(b.items ?? []), { title: 'Item title', body: 'Item description', meta: '' }] }
                   : b,
               ),
             }
@@ -180,11 +185,11 @@ export function WebsiteBuilderPage({
         p.id === activePage.id
           ? {
               ...p,
-              blocks: p.blocks.map((b) =>
+              blocks: (p.blocks ?? []).map((b) =>
                 b.id === blockId
                   ? {
                       ...b,
-                      items: b.items.map((item, i) => (i === idx ? { ...item, ...patch } : item)),
+                      items: (b.items ?? []).map((item, i) => (i === idx ? { ...item, ...patch } : item)),
                     }
                   : b,
               ),
@@ -201,8 +206,8 @@ export function WebsiteBuilderPage({
         p.id === activePage.id
           ? {
               ...p,
-              blocks: p.blocks.map((b) =>
-                b.id === blockId ? { ...b, items: b.items.filter((_, i) => i !== idx) } : b,
+              blocks: (p.blocks ?? []).map((b) =>
+                b.id === blockId ? { ...b, items: (b.items ?? []).filter((_, i) => i !== idx) } : b,
               ),
             }
           : p,
@@ -212,11 +217,12 @@ export function WebsiteBuilderPage({
 
   const moveBlock = (blockId: string, delta: -1 | 1) => {
     if (!activePage) return;
-    const idx = activePage.blocks.findIndex((b) => b.id === blockId);
+    const blocks = activePage.blocks ?? [];
+    const idx = blocks.findIndex((b) => b.id === blockId);
     if (idx < 0) return;
     const target = idx + delta;
-    if (target < 0 || target >= activePage.blocks.length) return;
-    const copy = [...activePage.blocks];
+    if (target < 0 || target >= blocks.length) return;
+    const copy = [...blocks];
     const [removed] = copy.splice(idx, 1);
     copy.splice(target, 0, removed);
     setPages(pages.map((p) => (p.id === activePage.id ? { ...p, blocks: copy } : p)));
@@ -227,7 +233,7 @@ export function WebsiteBuilderPage({
     setPages(
       pages.map((p) =>
         p.id === activePage.id
-          ? { ...p, blocks: p.blocks.filter((b) => b.id !== blockId) }
+          ? { ...p, blocks: (p.blocks ?? []).filter((b) => b.id !== blockId) }
           : p,
       ),
     );
@@ -237,15 +243,15 @@ export function WebsiteBuilderPage({
     if (!website || !activePage) return;
     const esc = (s: string) =>
       s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    const sections = activePage.blocks
+    const sections = (activePage.blocks ?? [])
       .map(
         (b) => `<section style="padding:48px 24px;border-bottom:1px solid #e2e8f0;">
         ${b.eyebrow ? `<p style="color:${accentColor};font-size:12px;font-weight:600;">${esc(b.eyebrow)}</p>` : ''}
         <h2 style="font-size:24px;margin:8px 0;">${esc(b.heading)}</h2>
         ${b.body ? `<p style="color:#475569;max-width:640px;line-height:1.6;">${esc(b.body)}</p>` : ''}
         ${
-          b.items.length
-            ? `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px;margin-top:20px;">${b.items
+          (b.items ?? []).length
+            ? `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px;margin-top:20px;">${(b.items ?? [])
                 .map(
                   (it) => `<div style="padding:16px;border:1px solid #e2e8f0;border-radius:8px;background:#f8fafc;">
                     <strong>${esc(it.title)}</strong>
@@ -319,22 +325,31 @@ export function WebsiteBuilderPage({
               </button>
             )}
             <a
+              href={sitePublicPath}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 rounded-lg hover:bg-emerald-50 dark:hover:bg-emerald-950/30 whitespace-nowrap"
+            >
+              Open Site
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+            <a
               href={`/api/websites/${encodeURIComponent(website.id)}/preview/${encodeURIComponent(activePage?.slug || 'home')}`}
               target="_blank"
               rel="noopener noreferrer"
               className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
             >
-              Rendered Preview
+              Draft Preview
               <ExternalLink className="w-3.5 h-3.5" />
             </a>
-            {website.status === 'published' && (
+            {website.status === 'published' && website.customDomain && website.customDomainStatus === 'active' && (
               <a
-                href={`https://${website.customDomain && website.customDomainStatus === 'active' ? website.customDomain : website.hostname}`}
+                href={`https://${website.customDomain}`}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 rounded-lg hover:bg-emerald-50 dark:hover:bg-emerald-950/30 whitespace-nowrap"
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
               >
-                Live Site
+                {website.customDomain}
                 <ExternalLink className="w-3.5 h-3.5" />
               </a>
             )}
@@ -611,7 +626,7 @@ export function WebsiteBuilderPage({
                       </div>
 
                       <div className="space-y-3 max-h-[420px] overflow-y-auto pr-1">
-                        {activePage.blocks.map((blk, i) => (
+                        {(activePage.blocks ?? []).map((blk, i) => (
                           <div
                             key={blk.id}
                             className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2.5"
@@ -664,9 +679,9 @@ export function WebsiteBuilderPage({
                             />
 
                             {/* Structured Items Editor */}
-                            {blk.items.length > 0 && (
+                            {(blk.items ?? []).length > 0 && (
                               <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-slate-800">
-                                {blk.items.map((item, itemIdx) => (
+                                {(blk.items ?? []).map((item, itemIdx) => (
                                   <div
                                     key={itemIdx}
                                     className="p-2 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1.5"
@@ -948,7 +963,7 @@ export function WebsiteBuilderPage({
 
                   <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
                     <h4 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                      Domain Aliases ({website.domainAliases.length}/20)
+                      Domain Aliases ({domainAliases.length}/20)
                     </h4>
                     <form
                       onSubmit={(e) => {
@@ -977,7 +992,7 @@ export function WebsiteBuilderPage({
                     </form>
 
                     <div className="space-y-2">
-                      {website.domainAliases.map((alias) => (
+                      {domainAliases.map((alias) => (
                         <div
                           key={alias.id}
                           className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs space-y-2"
@@ -1039,14 +1054,17 @@ export function WebsiteBuilderPage({
                 mobilePane === 'preview' ? 'block' : 'hidden xl:block'
               }`}
             >
-              <div className="flex items-center justify-between px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
-                <div className="flex items-center gap-2 text-xs text-slate-500 font-mono truncate">
+              <div className="flex items-center justify-between px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 gap-2">
+                <a
+                  href={sitePublicPath}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center gap-2 text-xs text-slate-600 hover:text-emerald-700 dark:text-slate-400 dark:hover:text-emerald-400 font-mono truncate"
+                >
                   <Globe className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">
-                    https://{website.customDomain || website.hostname}/
-                    {activePage?.slug === 'home' ? '' : activePage?.slug}
-                  </span>
-                </div>
+                  <span className="truncate">{sitePublicPath}</span>
+                  <ExternalLink className="w-3 h-3 shrink-0" />
+                </a>
                 <span className="text-xs text-slate-400 whitespace-nowrap">Live Preview</span>
               </div>
 
@@ -1080,7 +1098,7 @@ export function WebsiteBuilderPage({
                 </div>
 
                 <div className="divide-y divide-slate-100">
-                  {activePage?.blocks.map((blk) => (
+                  {(activePage?.blocks ?? []).map((blk) => (
                     <section key={blk.id} className="px-5 sm:px-8 py-8 sm:py-10">
                       {blk.eyebrow && (
                         <p className="text-xs font-semibold mb-2" style={{ color: accentColor }}>
@@ -1099,9 +1117,9 @@ export function WebsiteBuilderPage({
                           {blk.body}
                         </p>
                       )}
-                      {blk.items.length > 0 && (
+                      {(blk.items ?? []).length > 0 && (
                         <div className="mt-6 grid grid-cols-1 sm:grid-cols-3 gap-4">
-                          {blk.items.map((item, idx) => (
+                          {(blk.items ?? []).map((item, idx) => (
                             <div
                               key={idx}
                               className="p-4 rounded-lg bg-slate-50 border border-slate-200"

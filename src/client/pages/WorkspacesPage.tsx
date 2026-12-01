@@ -243,7 +243,16 @@ export function WorkspacesPage({
                       {website && (
                         <>
                           <span aria-hidden="true">·</span>
-                          <span>Website {website.status}</span>
+                          <a
+                            href={`/sites/${encodeURIComponent(website.slug)}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={(e) => e.stopPropagation()}
+                            className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 hover:underline"
+                          >
+                            Website ({website.status})
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
                         </>
                       )}
                     </div>
@@ -354,17 +363,30 @@ export function WorkspacesPage({
                         </td>
                         <td className="py-3.5 px-4">
                           {website ? (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onOpenWebsiteBuilder(inst.id);
-                              }}
-                              className="text-xs text-slate-700 dark:text-slate-300 hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors whitespace-nowrap"
-                            >
-                              {website.title} <span aria-hidden="true">·</span>{' '}
-                              <span className="capitalize">{website.status}</span>
-                            </button>
+                            <div className="inline-flex items-center gap-2 whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onOpenWebsiteBuilder(inst.id);
+                                }}
+                                className="text-xs text-slate-700 dark:text-slate-300 hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors"
+                              >
+                                {website.title} <span aria-hidden="true">·</span>{' '}
+                                <span className="capitalize">{website.status}</span>
+                              </button>
+                              <a
+                                href={`/sites/${encodeURIComponent(website.slug)}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                onClick={(e) => e.stopPropagation()}
+                                title={`Open /sites/${website.slug}`}
+                                className="text-emerald-700 dark:text-emerald-400 hover:text-emerald-800 p-1"
+                                aria-label={`Open ${website.title}`}
+                              >
+                                <ExternalLink className="w-3.5 h-3.5" />
+                              </a>
+                            </div>
                           ) : (
                             <span className="text-xs text-slate-400 dark:text-slate-500">
                               Not provisioned

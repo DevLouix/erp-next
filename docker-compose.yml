@@ -151,7 +151,7 @@ services:
     restart: "no"
     entrypoint: [bash, -c]
     command:
-      - >
+      - |
         wait-for-it -t 120 frappe-db:3306;
         wait-for-it -t 120 frappe-redis-cache:6379;
         wait-for-it -t 120 frappe-redis-queue:6379;
@@ -171,11 +171,12 @@ services:
         if [ -d "sites/${BOOTSTRAP_SITE:-frontend}" ]; then
           echo "Site ${BOOTSTRAP_SITE:-frontend} already exists, skipping creation";
         else
-          bench new-site --mariadb-user-host-login-scope='%'
-            --admin-password=$$ERPNEXT_ADMIN_PASSWORD
-            --mariadb-root-password=$$MARIADB_ROOT_PASSWORD
-            --install-app erpnext
-            --set-default ${BOOTSTRAP_SITE:-frontend};
+          bench new-site "${BOOTSTRAP_SITE:-frontend}" \
+            --mariadb-user-host-login-scope='%' \
+            --admin-password="$$ERPNEXT_ADMIN_PASSWORD" \
+            --mariadb-root-password="$$MARIADB_ROOT_PASSWORD" \
+            --install-app erpnext \
+            --set-default;
         fi;
     environment:
       BOOTSTRAP_SITE: ${BOOTSTRAP_SITE:-frontend}

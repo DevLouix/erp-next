@@ -39,6 +39,27 @@ export async function requireAuth(request: FastifyRequest, reply: FastifyReply):
   }
 }
 
+/** Redirect unauthenticated browser page requests through the sign-in flow. */
+export async function requirePageAuth(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+  if (request.auth) return;
+
+  let returnTo = request.url;
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    const referer = request.headers.referer;
+    if (referer) {
+      try {
+        const url = new URL(referer);
+        returnTo = `${url.pathname}${url.search}`;
+      } catch {
+        returnTo = '/dashboard';
+      }
+    } else {
+      returnTo = '/dashboard';
+    }
+  }
+  await reply.redirect(`/login?returnTo=${encodeURIComponent(returnTo)}`, 302);
+}
+
 /** Reject non-admins. Must run after `requireAuth`. */
 export async function requireAdmin(request: FastifyRequest, reply: FastifyReply): Promise<void> {
   if (!request.auth) {

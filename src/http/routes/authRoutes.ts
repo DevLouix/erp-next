@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { AppConfig } from '../../config.js';
 import type { AuthService } from '../../auth/authService.js';
 import { getAuth, requireAuth } from '../../auth/middleware.js';
+import { LOGIN_RETURN_COOKIE, safeReturnTo } from '../../auth/returnTo.js';
 import { sessionCookieOptions } from '../../auth/session.js';
 
 const callbackQuery = z.object({
@@ -17,13 +18,30 @@ export function registerAuthRoutes(
   authService: AuthService,
   config: AppConfig,
 ): void {
-  app.get('/auth/login', async (_request, reply) => {
+  app.get('/auth/login', async (request, reply) => {
+    const query = request.query as { returnTo?: string };
+    const returnTo = safeReturnTo(query.returnTo);
+    if (returnTo) {
+      reply.setCookie(LOGIN_RETURN_COOKIE, returnTo, {
+        httpOnly: true,
+        secure: config.COOKIE_SECURE,
+        sameSite: 'lax',
+        path: '/',
+        maxAge: 10 * 60,
+        signed: true,
+      });
+    } else {
+      reply.clearCookie(LOGIN_RETURN_COOKIE, { path: '/' });
+    }
     const { url } = await authService.startLogin();
     await reply.redirect(url, 302);
   });
 
   app.get('/auth/callback', async (request, reply) => {
     const query = callbackQuery.parse(request.query);
+    const signedReturnTo = request.cookies[LOGIN_RETURN_COOKIE];
+    const returnCookie = signedReturnTo ? request.unsignCookie(signedReturnTo) : null;
+    const returnTo = returnCookie?.valid ? safeReturnTo(returnCookie.value) : null;
     try {
       const { sessionToken } = await authService.completeLogin({
         code: query.code,
@@ -31,10 +49,13 @@ export function registerAuthRoutes(
         error: query.error ?? (query.error_description ? 'access_denied' : undefined),
       });
       reply.setCookie(config.SESSION_COOKIE_NAME, sessionToken, sessionCookieOptions(config));
-      await reply.redirect('/dashboard', 302);
+      reply.clearCookie(LOGIN_RETURN_COOKIE, { path: '/' });
+      await reply.redirect(returnTo ?? '/dashboard', 302);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Sign-in failed';
-      await reply.redirect(`/login?error=${encodeURIComponent(message)}`, 302);
+      reply.clearCookie(LOGIN_RETURN_COOKIE, { path: '/' });
+      const returnQuery = returnTo ? `&returnTo=${encodeURIComponent(returnTo)}` : '';
+      await reply.redirect(`/login?error=${encodeURIComponent(message)}${returnQuery}`, 302);
     }
   });
 

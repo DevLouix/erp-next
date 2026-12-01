@@ -8,7 +8,8 @@ import type { SiteBackupService } from '../../admin/siteBackupService.js';
 import type { Store } from '../../domain/store.js';
 import type { Instance, User } from '../../domain/types.js';
 import { NotFoundError } from '../../domain/errors.js';
-import { getAuth, requireAdmin, requireAuth } from '../../auth/middleware.js';
+import { getAuth, requireAdmin, requirePageAuth } from '../../auth/middleware.js';
+import { safeReturnTo } from '../../auth/returnTo.js';
 import { statusBadge } from '../view.js';
 
 const createFormBody = z.object({
@@ -627,21 +628,29 @@ export function registerWebRoutes(
   });
 
   app.get('/login', async (request, reply) => {
-    const query = request.query as { error?: string };
+    const query = request.query as { error?: string; returnTo?: string };
+    const returnTo = safeReturnTo(query.returnTo);
     const errorBox = query.error
       ? `<div class="card error">Sign-in failed: ${escapeHtml(query.error)}</div>`
       : '';
+    const gateMessage = returnTo
+      ? '<div class="card" role="status"><p>Sign in to continue to the page you requested.</p></div>'
+      : '';
+    const loginHref = returnTo
+      ? `/auth/login?returnTo=${encodeURIComponent(returnTo)}`
+      : '/auth/login';
     const body = `
+      ${gateMessage}
       ${errorBox}
       <div class="card">
         <h2>Sign in</h2>
         <p class="muted">Use your Truemoi account to manage your ERPNext sites.</p>
-        <a class="primary" href="/auth/login">Continue with Truemoi</a>
+        <a class="primary" href="${loginHref}">Continue with Truemoi</a>
       </div>`;
     reply.type('text/html').send(layout('Sign in', body));
   });
 
-  app.get('/dashboard', { preHandler: requireAuth }, async (request, reply) => {
+  app.get('/dashboard', { preHandler: requirePageAuth }, async (request, reply) => {
     const { user } = getAuth(request);
     const instances = await instanceService.listFor(user);
     const userBackups = await siteBackupService.listVisible(user);
@@ -701,7 +710,7 @@ export function registerWebRoutes(
     reply.type('text/html').send(layout('Dashboard', `${body}${backupCard}`, user));
   });
 
-  app.post('/dashboard/instances', { preHandler: requireAuth }, async (request, reply) => {
+  app.post('/dashboard/instances', { preHandler: requirePageAuth }, async (request, reply) => {
     const { user } = getAuth(request);
     const parsed = createFormBody.safeParse(request.body ?? {});
     if (!parsed.success) {
@@ -723,7 +732,7 @@ export function registerWebRoutes(
     }
   });
 
-  app.get('/dashboard/instances/:id', { preHandler: requireAuth }, async (request, reply) => {
+  app.get('/dashboard/instances/:id', { preHandler: requirePageAuth }, async (request, reply) => {
     const { user } = getAuth(request);
     const { id } = request.params as { id: string };
     let instance: Instance;
@@ -949,7 +958,7 @@ export function registerWebRoutes(
     reply.type('text/html').send(layout(instance.hostname, `${body}${editableBody}`, user));
   });
 
-  app.post('/dashboard/instances/:id/update', { preHandler: requireAuth }, async (request, reply) => {
+  app.post('/dashboard/instances/:id/update', { preHandler: requirePageAuth }, async (request, reply) => {
     const { user } = getAuth(request);
     const { id } = request.params as { id: string };
     const body = updateFormBody.parse(request.body ?? {});
@@ -962,7 +971,7 @@ export function registerWebRoutes(
     }
   });
 
-  app.post('/dashboard/instances/:id/domains', { preHandler: requireAuth }, async (request, reply) => {
+  app.post('/dashboard/instances/:id/domains', { preHandler: requirePageAuth }, async (request, reply) => {
     const { user } = getAuth(request);
     const { id } = request.params as { id: string };
     const parsed = customDomainFormBody.safeParse(request.body ?? {});
@@ -980,7 +989,7 @@ export function registerWebRoutes(
     }
   });
 
-  app.post('/dashboard/instances/:id/domains/verify', { preHandler: requireAuth }, async (request, reply) => {
+  app.post('/dashboard/instances/:id/domains/verify', { preHandler: requirePageAuth }, async (request, reply) => {
     const { user } = getAuth(request);
     const { id } = request.params as { id: string };
     try {
@@ -992,7 +1001,7 @@ export function registerWebRoutes(
     }
   });
 
-  app.post('/dashboard/instances/:id/domains/remove', { preHandler: requireAuth }, async (request, reply) => {
+  app.post('/dashboard/instances/:id/domains/remove', { preHandler: requirePageAuth }, async (request, reply) => {
     const { user } = getAuth(request);
     const { id } = request.params as { id: string };
     try {
@@ -1004,7 +1013,7 @@ export function registerWebRoutes(
     }
   });
 
-  app.post('/dashboard/instances/:id/credentials', { preHandler: requireAuth }, async (request, reply) => {
+  app.post('/dashboard/instances/:id/credentials', { preHandler: requirePageAuth }, async (request, reply) => {
     const { user } = getAuth(request);
     const { id } = request.params as { id: string };
     const parsed = credentialsFormBody.safeParse(request.body ?? {});
@@ -1023,7 +1032,7 @@ export function registerWebRoutes(
     }
   });
 
-  app.post('/dashboard/instances/:id/delete', { preHandler: requireAuth }, async (request, reply) => {
+  app.post('/dashboard/instances/:id/delete', { preHandler: requirePageAuth }, async (request, reply) => {
     const { user } = getAuth(request);
     const { id } = request.params as { id: string };
     const body = deleteFormBody.parse(request.body ?? {});
@@ -1036,7 +1045,7 @@ export function registerWebRoutes(
     }
   });
 
-  app.post('/dashboard/instances/:id/backups', { preHandler: requireAuth }, async (request, reply) => {
+  app.post('/dashboard/instances/:id/backups', { preHandler: requirePageAuth }, async (request, reply) => {
     const { user } = getAuth(request);
     const { id } = request.params as { id: string };
     try {
@@ -1048,7 +1057,7 @@ export function registerWebRoutes(
     }
   });
 
-  app.post('/dashboard/instances/:id/retry', { preHandler: requireAuth }, async (request, reply) => {
+  app.post('/dashboard/instances/:id/retry', { preHandler: requirePageAuth }, async (request, reply) => {
     const { user } = getAuth(request);
     const { id } = request.params as { id: string };
     try {
@@ -1060,7 +1069,7 @@ export function registerWebRoutes(
     }
   });
 
-  app.post('/dashboard/instances/:id/stop', { preHandler: requireAuth }, async (request, reply) => {
+  app.post('/dashboard/instances/:id/stop', { preHandler: requirePageAuth }, async (request, reply) => {
     const { user } = getAuth(request);
     const { id } = request.params as { id: string };
     try {
@@ -1072,7 +1081,7 @@ export function registerWebRoutes(
     }
   });
 
-  app.get('/admin', { preHandler: [requireAuth, requireAdmin] }, async (request, reply) => {
+  app.get('/admin', { preHandler: [requirePageAuth, requireAdmin] }, async (request, reply) => {
     const { user } = getAuth(request);
     const users = await adminService.listUsers(user);
     const instances = await adminService.listInstances(user);
@@ -1275,7 +1284,7 @@ export function registerWebRoutes(
   });
 
   // HTML form handlers for admin actions.
-  app.post('/admin/instances/:id/retry', { preHandler: [requireAuth, requireAdmin] }, async (request, reply) => {
+  app.post('/admin/instances/:id/retry', { preHandler: [requirePageAuth, requireAdmin] }, async (request, reply) => {
     const { user } = getAuth(request);
     const { id } = request.params as { id: string };
     try {
@@ -1288,7 +1297,7 @@ export function registerWebRoutes(
     await reply.redirect('/admin', 303);
   });
 
-  app.post('/admin/instances/:id/stop', { preHandler: [requireAuth, requireAdmin] }, async (request, reply) => {
+  app.post('/admin/instances/:id/stop', { preHandler: [requirePageAuth, requireAdmin] }, async (request, reply) => {
     const { user } = getAuth(request);
     const { id } = request.params as { id: string };
     try {
@@ -1301,7 +1310,7 @@ export function registerWebRoutes(
     await reply.redirect('/admin', 303);
   });
 
-  app.post('/admin/users/:id/role', { preHandler: [requireAuth, requireAdmin] }, async (request, reply) => {
+  app.post('/admin/users/:id/role', { preHandler: [requirePageAuth, requireAdmin] }, async (request, reply) => {
     const { user } = getAuth(request);
     const { id } = request.params as { id: string };
     try {
@@ -1315,7 +1324,7 @@ export function registerWebRoutes(
     await reply.redirect('/admin', 303);
   });
 
-  app.post('/admin/users/:id/disabled', { preHandler: [requireAuth, requireAdmin] }, async (request, reply) => {
+  app.post('/admin/users/:id/disabled', { preHandler: [requirePageAuth, requireAdmin] }, async (request, reply) => {
     const { user } = getAuth(request);
     const { id } = request.params as { id: string };
     try {
@@ -1330,7 +1339,7 @@ export function registerWebRoutes(
     await reply.redirect('/admin', 303);
   });
 
-  app.post('/admin/backup', { preHandler: [requireAuth, requireAdmin] }, async (request, reply) => {
+  app.post('/admin/backup', { preHandler: [requirePageAuth, requireAdmin] }, async (request, reply) => {
     const { user } = getAuth(request);
     const body = request.body as { label?: string } | undefined;
     try {
@@ -1343,7 +1352,7 @@ export function registerWebRoutes(
     await reply.redirect('/admin', 303);
   });
 
-  app.post('/admin/site-backup-settings', { preHandler: [requireAuth, requireAdmin] }, async (request, reply) => {
+  app.post('/admin/site-backup-settings', { preHandler: [requirePageAuth, requireAdmin] }, async (request, reply) => {
     const { user } = getAuth(request);
     const body = siteBackupSettingsForm.parse(request.body ?? {});
     try {
@@ -1366,7 +1375,7 @@ export function registerWebRoutes(
 
   app.post(
     '/admin/backup/:id/restore',
-    { preHandler: [requireAuth, requireAdmin] },
+    { preHandler: [requirePageAuth, requireAdmin] },
     async (request, reply) => {
       const { user } = getAuth(request);
       const { id } = request.params as { id: string };
@@ -1384,7 +1393,7 @@ export function registerWebRoutes(
 
   app.post(
     '/admin/backup/:id/delete',
-    { preHandler: [requireAuth, requireAdmin] },
+    { preHandler: [requirePageAuth, requireAdmin] },
     async (request, reply) => {
       const { user } = getAuth(request);
       const { id } = request.params as { id: string };

@@ -4,6 +4,9 @@ import {
   CheckCircle2,
   DatabaseBackup,
   Globe,
+  Lock,
+  LogIn,
+  LogOut,
   Menu,
   Moon,
   Plus,
@@ -13,8 +16,8 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import type { DomainEvent, Instance, User, Website } from './shared/types.js';
-import { api, setActiveOperatorUserId } from './client/api.js';
+import type { AuthMode, DomainEvent, Instance, User, Website } from './shared/types.js';
+import { api, setActiveOperatorUserId, setUnauthorizedHandler } from './client/api.js';
 import { CreateWorkspaceModal } from './client/components/CreateWorkspaceModal.js';
 import { AdminPage } from './client/pages/AdminPage.js';
 import { ArchitecturePage } from './client/pages/ArchitecturePage.js';
@@ -24,6 +27,7 @@ import { WorkspaceDetailPage } from './client/pages/WorkspaceDetailPage.js';
 import { WorkspacesPage } from './client/pages/WorkspacesPage.js';
 
 type NavRoute = 'workspaces' | 'websites' | 'backups' | 'architecture' | 'admin';
+type AuthState = 'checking' | 'unauthenticated' | 'authenticated';
 
 interface ToastItem {
   id: string;
@@ -43,12 +47,70 @@ const TOAST_EVENTS = new Set([
   'job.failed',
 ]);
 
+function parseUrlLocation(): {
+  route: NavRoute;
+  instanceId: string | null;
+  loginRequested: boolean;
+  authError: string | null;
+  returnTo: string | null;
+} {
+  if (typeof window === 'undefined') {
+    return { route: 'workspaces', instanceId: null, loginRequested: false, authError: null, returnTo: null };
+  }
+  const pathname = window.location.pathname.replace(/\/+$/, '') || '/';
+  const params = new URLSearchParams(window.location.search);
+  const authError = params.get('error');
+  const returnTo = params.get('returnTo');
+
+  if (pathname === '/login') {
+    return { route: 'workspaces', instanceId: null, loginRequested: true, authError, returnTo };
+  }
+  const instanceMatch = pathname.match(/^\/(?:dashboard\/)?instances\/([^/]+)$/);
+  if (instanceMatch?.[1]) {
+    return {
+      route: 'workspaces',
+      instanceId: decodeURIComponent(instanceMatch[1]),
+      loginRequested: false,
+      authError,
+      returnTo: null,
+    };
+  }
+  if (pathname === '/websites') {
+    return { route: 'websites', instanceId: null, loginRequested: false, authError, returnTo: null };
+  }
+  if (pathname === '/backups') {
+    return { route: 'backups', instanceId: null, loginRequested: false, authError, returnTo: null };
+  }
+  if (pathname === '/architecture') {
+    return { route: 'architecture', instanceId: null, loginRequested: false, authError, returnTo: null };
+  }
+  if (pathname === '/admin') {
+    return { route: 'admin', instanceId: null, loginRequested: false, authError, returnTo: null };
+  }
+  return { route: 'workspaces', instanceId: null, loginRequested: false, authError, returnTo: null };
+}
+
+function buildUrlPath(route: NavRoute, instanceId: string | null): string {
+  if (route === 'workspaces') {
+    return instanceId ? `/instances/${encodeURIComponent(instanceId)}` : '/';
+  }
+  return `/${route}`;
+}
+
 export default function App() {
-  const [route, setRoute] = useState<NavRoute>('workspaces');
-  const [selectedInstanceId, setSelectedInstanceId] = useState<string | null>(null);
+  const initialLoc = parseUrlLocation();
+  const [route, setRoute] = useState<NavRoute>(initialLoc.route);
+  const [selectedInstanceId, setSelectedInstanceId] = useState<string | null>(initialLoc.instanceId);
   const [websiteInstanceId, setWebsiteInstanceId] = useState<string | null>(null);
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const [authState, setAuthState] = useState<AuthState>('checking');
+  const [authMode, setAuthMode] = useState<AuthMode>('operator-session');
+  const [authError, setAuthError] = useState<string | null>(initialLoc.authError);
+  const [pendingReturnTo] = useState<string | null>(initialLoc.returnTo);
+  const [signedOutManually, setSignedOutManually] = useState<boolean>(initialLoc.loginRequested);
+  const [selectedLoginOperator, setSelectedLoginOperator] = useState<string>('usr_admin_1');
 
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [operators, setOperators] = useState<User[]>([]);
@@ -77,6 +139,38 @@ export default function App() {
     }
   }, [darkMode]);
 
+  const navigate = useCallback((nextRoute: NavRoute, nextInstanceId: string | null = null) => {
+    setRoute(nextRoute);
+    setSelectedInstanceId(nextInstanceId);
+    if (typeof window !== 'undefined') {
+      const targetPath = buildUrlPath(nextRoute, nextInstanceId);
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState(null, '', targetPath);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const parsed = parseUrlLocation();
+      setRoute(parsed.route);
+      setSelectedInstanceId(parsed.instanceId);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setAuthState('unauthenticated');
+      setCurrentUser(null);
+      setInstances([]);
+      setWebsites([]);
+      setLoading(false);
+    });
+    return () => setUnauthorizedHandler(null);
+  }, []);
+
   const loadWorkspaceData = useCallback(async () => {
     try {
       const [sessionRes, instRes, webRes] = await Promise.all([
@@ -87,25 +181,63 @@ export default function App() {
       setCurrentUser(sessionRes.user);
       setOperators(sessionRes.availableOperators);
       setBaseDomain(sessionRes.baseDomain);
+      if (sessionRes.capabilities?.authMode) {
+        setAuthMode(sessionRes.capabilities.authMode);
+      }
       setInstances(instRes.instances);
       setWebsites(webRes.websites);
+      setAuthState('authenticated');
+      if (sessionRes.user.role !== 'admin' && route === 'admin') {
+        navigate('workspaces', null);
+      }
     } catch (err) {
       console.error('Failed to sync workspace state:', err);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [navigate, route]);
+
+  // Initial auth guard check before loading data or opening SSE
+  useEffect(() => {
+    let active = true;
+    const bootstrapAuth = async () => {
+      try {
+        const status = await api.getAuthStatus();
+        if (!active) return;
+        setAuthMode(status.authMode);
+        setBaseDomain(status.baseDomain);
+        if (!status.authenticated || (status.authMode === 'operator-session' && signedOutManually)) {
+          setAuthState('unauthenticated');
+          setCurrentUser(null);
+          setLoading(false);
+          return;
+        }
+        setAuthState('authenticated');
+        await loadWorkspaceData();
+      } catch (err) {
+        if (!active) return;
+        console.error('Failed to verify authentication status:', err);
+        setAuthState('unauthenticated');
+        setLoading(false);
+      }
+    };
+    void bootstrapAuth();
+    return () => {
+      active = false;
+    };
+  }, [loadWorkspaceData, signedOutManually]);
 
   useEffect(() => {
-    void loadWorkspaceData();
+    if (authState !== 'authenticated') return;
     const timer = setInterval(() => {
       void loadWorkspaceData();
     }, 3500);
     return () => clearInterval(timer);
-  }, [loadWorkspaceData]);
+  }, [authState, loadWorkspaceData]);
 
-  // Real-time SSE notification feed from DomainEventBus
+  // Real-time SSE notification feed from DomainEventBus (only when authenticated)
   useEffect(() => {
+    if (authState !== 'authenticated' || !currentUser) return;
     const es = new EventSource('/api/events');
     es.onmessage = (msg) => {
       try {
@@ -130,7 +262,7 @@ export default function App() {
       }
     };
     return () => es.close();
-  }, [loadWorkspaceData]);
+  }, [authState, currentUser, loadWorkspaceData]);
 
   const handleOperatorSwitch = async (userId: string) => {
     setActiveOperatorUserId(userId);
@@ -138,6 +270,156 @@ export default function App() {
     setLoading(true);
     await loadWorkspaceData();
   };
+
+  const handleSignOut = async () => {
+    if (authMode === 'truemoi-oauth') {
+      try {
+        const res = await api.logout();
+        setCurrentUser(null);
+        setAuthState('unauthenticated');
+        if (res.logoutUrl) {
+          window.location.href = res.logoutUrl;
+          return;
+        }
+      } catch {
+        window.location.href = '/auth/logout';
+        return;
+      }
+    } else {
+      setSignedOutManually(true);
+      setCurrentUser(null);
+      setAuthState('unauthenticated');
+      if (typeof window !== 'undefined') {
+        window.history.pushState(null, '', '/login');
+      }
+    }
+  };
+
+  if (authState === 'checking') {
+    return (
+      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex items-center justify-center p-6">
+        <div className="text-center space-y-3">
+          <div className="w-10 h-10 rounded-xl bg-emerald-700 text-white flex items-center justify-center mx-auto">
+            <Lock className="w-5 h-5" />
+          </div>
+          <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
+            Verifying platform session…
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (authState === 'unauthenticated') {
+    const currentReturnTo =
+      pendingReturnTo ||
+      (typeof window !== 'undefined' &&
+      window.location.pathname !== '/login' &&
+      !window.location.pathname.startsWith('/auth/')
+        ? `${window.location.pathname}${window.location.search}`
+        : '/');
+
+    return (
+      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col justify-center items-center p-4 sm:p-6">
+        <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-8 shadow-sm space-y-6">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <div className="w-9 h-9 rounded-lg bg-emerald-700 text-white flex items-center justify-center shrink-0">
+                <svg
+                  viewBox="0 0 24 24"
+                  className="w-4 h-4 fill-none stroke-current stroke-2"
+                  aria-hidden="true"
+                >
+                  <path d="M4 7h16M4 12h10M4 17h14" strokeLinecap="round" />
+                </svg>
+              </div>
+              <div>
+                <h1 className="font-display font-semibold text-base tracking-tight">
+                  ERPNext Control Plane
+                </h1>
+                <p className="text-xs text-slate-500 dark:text-slate-400 font-mono">
+                  {baseDomain}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setDarkMode((v) => !v)}
+              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              aria-label="Toggle theme"
+            >
+              {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+          </div>
+
+          <div className="space-y-2">
+            <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
+              {authMode === 'truemoi-oauth' ? 'Sign in required' : 'Operator Session Sign-In'}
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+              {authMode === 'truemoi-oauth'
+                ? 'Access to tenant ERP workspaces, Credential Vault, Frappe Bench backups, and cluster administration is protected by Truemoi SSO.'
+                : 'Select an RBAC operator profile to re-enter the sandbox control plane session.'}
+            </p>
+          </div>
+
+          {authError && (
+            <div className="p-3.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
+              {authError}
+            </div>
+          )}
+
+          {authMode === 'truemoi-oauth' ? (
+            <a
+              href={`/auth/login?returnTo=${encodeURIComponent(currentReturnTo)}`}
+              className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-xl transition-colors"
+            >
+              <LogIn className="w-4 h-4" />
+              Sign in with Truemoi SSO
+            </a>
+          ) : (
+            <div className="space-y-3">
+              <div>
+                <label
+                  htmlFor="login-operator-select"
+                  className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1"
+                >
+                  Operator Role Profile
+                </label>
+                <select
+                  id="login-operator-select"
+                  value={selectedLoginOperator}
+                  onChange={(e) => setSelectedLoginOperator(e.target.value)}
+                  className="w-full min-h-[44px] px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100"
+                >
+                  <option value="usr_admin_1">Platform Administrator (admin)</option>
+                  <option value="usr_tenant_1">Solis Finance Lead (user)</option>
+                  <option value="usr_tenant_2">Vanguard IT Lead (user)</option>
+                </select>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthError(null);
+                  setActiveOperatorUserId(selectedLoginOperator);
+                  setSignedOutManually(false);
+                  setLoading(true);
+                  if (typeof window !== 'undefined' && window.location.pathname === '/login') {
+                    window.history.pushState(null, '', '/');
+                  }
+                  void loadWorkspaceData();
+                }}
+                className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-xl transition-colors"
+              >
+                <LogIn className="w-4 h-4" />
+                Continue to Control Plane
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   const selectedInstance =
     selectedInstanceId ? instances.find((i) => i.id === selectedInstanceId) ?? null : null;
@@ -147,7 +429,9 @@ export default function App() {
     { id: 'websites', label: 'Website Builder', icon: Globe },
     { id: 'backups', label: 'Backups & DR', icon: DatabaseBackup },
     { id: 'architecture', label: 'Architecture Hub', icon: Boxes },
-    { id: 'admin', label: 'Admin & RBAC', icon: Shield },
+    ...(currentUser?.role === 'admin'
+      ? [{ id: 'admin' as const, label: 'Admin & RBAC', icon: Shield }]
+      : []),
   ];
 
   const breadcrumbLabel =
@@ -191,8 +475,7 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => {
-                  setRoute(item.id);
-                  if (item.id !== 'workspaces') setSelectedInstanceId(null);
+                  navigate(item.id, null);
                 }}
                 className={`w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
                   active
@@ -207,30 +490,57 @@ export default function App() {
           })}
         </nav>
 
-        <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-2">
-          <label
-            htmlFor="operator-select"
-            className="block text-xs font-medium text-slate-500 dark:text-slate-400"
-          >
-            Operator Session (RBAC)
-          </label>
-          <select
-            id="operator-select"
-            value={currentUser?.id ?? 'usr_admin_1'}
-            onChange={(e) => void handleOperatorSwitch(e.target.value)}
-            className="w-full px-2.5 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-200"
-          >
-            {operators.map((op) => (
-              <option key={op.id} value={op.id}>
-                {op.name || op.email} ({op.role})
-              </option>
-            ))}
-          </select>
-          {currentUser && (
-            <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-              {currentUser.email}
-            </p>
+        <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+          {authMode === 'truemoi-oauth' ? (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                  {currentUser?.name || currentUser?.email}
+                </span>
+                <span className="font-mono text-emerald-700 dark:text-emerald-400 shrink-0">
+                  {currentUser?.role}
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                {currentUser?.email}
+              </p>
+            </div>
+          ) : (
+            <>
+              <label
+                htmlFor="operator-select"
+                className="block text-xs font-medium text-slate-500 dark:text-slate-400"
+              >
+                Operator Session (RBAC)
+              </label>
+              <select
+                id="operator-select"
+                value={currentUser?.id ?? 'usr_admin_1'}
+                onChange={(e) => void handleOperatorSwitch(e.target.value)}
+                className="w-full px-2.5 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-200"
+              >
+                {operators.map((op) => (
+                  <option key={op.id} value={op.id}>
+                    {op.name || op.email} ({op.role})
+                  </option>
+                ))}
+              </select>
+              {currentUser && (
+                <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                  {currentUser.email}
+                </p>
+              )}
+            </>
           )}
+
+          <button
+            type="button"
+            onClick={() => void handleSignOut()}
+            className="w-full min-h-[36px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            Sign Out
+          </button>
         </div>
       </aside>
 
@@ -261,8 +571,7 @@ export default function App() {
                     key={item.id}
                     type="button"
                     onClick={() => {
-                      setRoute(item.id);
-                      setSelectedInstanceId(null);
+                      navigate(item.id, null);
                       setMobileMenuOpen(false);
                     }}
                     className={`w-full min-h-[44px] flex items-center gap-3 px-3 py-2.5 text-sm font-medium rounded-lg ${
@@ -278,28 +587,51 @@ export default function App() {
               })}
             </nav>
 
-            <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-2">
-              <label
-                htmlFor="mobile-operator-select"
-                className="block text-xs font-medium text-slate-500 dark:text-slate-400"
-              >
-                Operator Session (RBAC)
-              </label>
-              <select
-                id="mobile-operator-select"
-                value={currentUser?.id ?? 'usr_admin_1'}
-                onChange={(e) => {
-                  void handleOperatorSwitch(e.target.value);
+            <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
+              {authMode === 'truemoi-oauth' ? (
+                <div className="text-xs space-y-0.5">
+                  <div className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                    {currentUser?.name || currentUser?.email}
+                  </div>
+                  <div className="text-slate-500 truncate">{currentUser?.email}</div>
+                </div>
+              ) : (
+                <>
+                  <label
+                    htmlFor="mobile-operator-select"
+                    className="block text-xs font-medium text-slate-500 dark:text-slate-400"
+                  >
+                    Operator Session (RBAC)
+                  </label>
+                  <select
+                    id="mobile-operator-select"
+                    value={currentUser?.id ?? 'usr_admin_1'}
+                    onChange={(e) => {
+                      void handleOperatorSwitch(e.target.value);
+                      setMobileMenuOpen(false);
+                    }}
+                    className="w-full min-h-[44px] px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-200"
+                  >
+                    {operators.map((op) => (
+                      <option key={op.id} value={op.id}>
+                        {op.name || op.email} ({op.role})
+                      </option>
+                    ))}
+                  </select>
+                </>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
                   setMobileMenuOpen(false);
+                  void handleSignOut();
                 }}
-                className="w-full min-h-[44px] px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-200"
+                className="w-full min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg"
               >
-                {operators.map((op) => (
-                  <option key={op.id} value={op.id}>
-                    {op.name || op.email} ({op.role})
-                  </option>
-                ))}
-              </select>
+                <LogOut className="w-3.5 h-3.5" />
+                Sign Out
+              </button>
             </div>
           </div>
         </div>
@@ -354,13 +686,13 @@ export default function App() {
           {route === 'workspaces' && selectedInstanceId && (
             <WorkspaceDetailPage
               instanceId={selectedInstanceId}
-              onBack={() => setSelectedInstanceId(null)}
+              onBack={() => navigate('workspaces', null)}
               onOpenWebsiteBuilder={(instId) => {
                 setWebsiteInstanceId(instId);
-                setRoute('websites');
+                navigate('websites', null);
               }}
               onDeleted={() => {
-                setSelectedInstanceId(null);
+                navigate('workspaces', null);
                 void loadWorkspaceData();
               }}
             />
@@ -371,10 +703,10 @@ export default function App() {
               instances={instances}
               websites={websites}
               loading={loading}
-              onSelectInstance={(id) => setSelectedInstanceId(id)}
+              onSelectInstance={(id) => navigate('workspaces', id)}
               onOpenWebsiteBuilder={(instId) => {
                 setWebsiteInstanceId(instId);
-                setRoute('websites');
+                navigate('websites', null);
               }}
               onOpenCreate={() => setCreateModalOpen(true)}
               onRefresh={() => void loadWorkspaceData()}
@@ -387,6 +719,7 @@ export default function App() {
               websites={websites}
               selectedInstanceId={websiteInstanceId}
               onSelectInstance={(id) => setWebsiteInstanceId(id)}
+              onOpenWorkspace={(id) => navigate('workspaces', id)}
               onRefresh={() => void loadWorkspaceData()}
             />
           )}
@@ -448,8 +781,7 @@ export default function App() {
         onClose={() => setCreateModalOpen(false)}
         onCreated={(inst) => {
           void loadWorkspaceData();
-          setRoute('workspaces');
-          setSelectedInstanceId(inst.id);
+          navigate('workspaces', inst.id);
         }}
       />
     </div>

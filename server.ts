@@ -61,6 +61,7 @@ async function startServer(): Promise<void> {
   const websiteService = new WebsiteService(uow, instanceService, eventBus, {
     baseDomain: config.PROVISIONING_BASE_DOMAIN,
     maxAttempts: config.PROVISION_MAX_ATTEMPTS,
+    verifyDns: config.provisioningMode === 'frappe-bench',
   });
   const backupService = new BackupService(uow, instanceService, eventBus, {
     encryptionKey: config.BACKUP_CREDENTIALS_ENCRYPTION_KEY,
@@ -89,6 +90,7 @@ async function startServer(): Promise<void> {
   }
 
   const app = express();
+  app.set('trust proxy', 1);
 
   let resolveSessionUser: ((req: express.Request) => Promise<import('./src/shared/types.js').User | null>) | undefined;
   if (config.authMode === 'truemoi-oauth') {
@@ -109,6 +111,9 @@ async function startServer(): Promise<void> {
       adminService,
       webhookService,
       baseDomain: config.PROVISIONING_BASE_DOMAIN,
+      publicBaseUrl: config.PUBLIC_BASE_URL,
+      backupRoot: path.join(config.BENCH_PATH, 'archived-backups'),
+      encryptionKey: config.BACKUP_CREDENTIALS_ENCRYPTION_KEY,
       capabilities,
       resolveSessionUser,
     }),

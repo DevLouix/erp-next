@@ -28,6 +28,9 @@ import type {
   InstanceCredentialRecord,
   InstanceRepository,
   JobQueueRepository,
+  OAuthTransactionRecord,
+  SessionCreateInput,
+  SessionRepository,
   UnitOfWork,
   UpdateInstanceData,
   UpdateWebsiteData,
@@ -53,6 +56,7 @@ export class MemoryUnitOfWork implements UnitOfWork {
   readonly backups: BackupRepository;
   readonly audit: AuditRepository;
   readonly webhooks: WebhookRepository;
+  readonly sessions: SessionRepository;
 
   private readonly userMap = new Map<string, User>();
   private readonly instanceMap = new Map<string, InternalInstance>();
@@ -61,6 +65,8 @@ export class MemoryUnitOfWork implements UnitOfWork {
   private readonly siteBackupMap = new Map<string, SiteBackup>();
   private readonly snapshotMap = new Map<string, BackupSnapshot>();
   private readonly webhookMap = new Map<string, InternalWebhook>();
+  private readonly oauthTxMap = new Map<string, OAuthTransactionRecord>();
+  private readonly sessionMap = new Map<string, SessionCreateInput>();
   private readonly auditEntries: AuditLogEntry[] = [];
   private backupSettings: SiteBackupSettings;
   private s3Credentials: EncryptedSiteBackupCredentials | null = null;
@@ -91,6 +97,7 @@ export class MemoryUnitOfWork implements UnitOfWork {
     this.backups = this.buildBackupRepo();
     this.audit = this.buildAuditRepo();
     this.webhooks = this.buildWebhookRepo();
+    this.sessions = this.buildSessionRepo();
 
     this.seedInitialState();
   }
@@ -669,6 +676,43 @@ export class MemoryUnitOfWork implements UnitOfWork {
       },
       delete: async (id) => {
         this.webhookMap.delete(id);
+      },
+    };
+  }
+
+  private buildSessionRepo(): SessionRepository {
+    return {
+      createOAuthTransaction: async (input) => {
+        this.oauthTxMap.set(input.state, input);
+      },
+      consumeOAuthTransaction: async (state, now) => {
+        const tx = this.oauthTxMap.get(state);
+        if (!tx) return null;
+        this.oauthTxMap.delete(state);
+        if (tx.expiresAt.getTime() < now.getTime()) return null;
+        return tx;
+      },
+      deleteExpiredOAuthTransactions: async (now) => {
+        for (const [state, tx] of this.oauthTxMap.entries()) {
+          if (tx.expiresAt.getTime() < now.getTime()) {
+            this.oauthTxMap.delete(state);
+          }
+        }
+      },
+      createSession: async (input) => {
+        this.sessionMap.set(input.tokenHash, input);
+      },
+      findSessionUserByTokenHash: async (tokenHash, now) => {
+        const sess = this.sessionMap.get(tokenHash);
+        if (!sess) return null;
+        if (sess.expiresAt.getTime() < now.getTime()) {
+          this.sessionMap.delete(tokenHash);
+          return null;
+        }
+        return this.userMap.get(sess.userId) ?? null;
+      },
+      deleteSessionByTokenHash: async (tokenHash) => {
+        this.sessionMap.delete(tokenHash);
       },
     };
   }

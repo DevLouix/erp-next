@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
   ArrowUpRight,
+  ExternalLink,
   Globe,
   RefreshCw,
   Search,
@@ -253,18 +254,30 @@ export function WorkspacesPage({
                       </p>
                     )}
 
-                    <div className="flex items-center gap-2 pt-1">
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
                       <button
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
                           onSelectInstance(inst.id);
                         }}
-                        className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg"
+                        className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg whitespace-nowrap"
                       >
-                        Manage Workspace
+                        Manage
                         <ArrowUpRight className="w-3.5 h-3.5" />
                       </button>
+                      {inst.status === 'ready' && (
+                        <a
+                          href={inst.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={(e) => e.stopPropagation()}
+                          className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg whitespace-nowrap"
+                        >
+                          Open ERP
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                      )}
                       {inst.status === 'failed' && (
                         <button
                           type="button"
@@ -368,6 +381,18 @@ export function WorkspacesPage({
                         </td>
                         <td className="py-3.5 px-5 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-2">
+                            {inst.status === 'ready' && (
+                              <a
+                                href={inst.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                onClick={(e) => e.stopPropagation()}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-md transition-colors whitespace-nowrap shrink-0"
+                              >
+                                Open ERP
+                                <ExternalLink className="w-3 h-3" />
+                              </a>
+                            )}
                             {inst.status === 'failed' && (
                               <button
                                 type="button"

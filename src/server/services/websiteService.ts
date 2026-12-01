@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { resolveTxt } from 'node:dns/promises';
 import type { User, Website, WebsitePage, WebsiteTemplateId } from '../../shared/types.js';
 import { createTemplatePages, getWebsiteTemplate } from '../../shared/templates.js';
 import {
@@ -17,18 +18,20 @@ export class WebsiteService {
   private readonly eventBus: DomainEventBus;
   private readonly baseDomain: string;
   private readonly maxAttempts: number;
+  private readonly verifyDns: boolean;
 
   constructor(
     uow: UnitOfWork,
     instances: InstanceService,
     eventBus: DomainEventBus,
-    config: { baseDomain: string; maxAttempts: number },
+    config: { baseDomain: string; maxAttempts: number; verifyDns?: boolean },
   ) {
     this.uow = uow;
     this.instances = instances;
     this.eventBus = eventBus;
     this.baseDomain = config.baseDomain;
     this.maxAttempts = config.maxAttempts;
+    this.verifyDns = Boolean(config.verifyDns);
   }
 
   async listVisible(user: User): Promise<Website[]> {
@@ -220,10 +223,39 @@ export class WebsiteService {
     return updated;
   }
 
+  private async assertWebsiteDnsVerified(domain: string, token: string): Promise<void> {
+    if (!this.verifyDns) return;
+    const txtName = `_erpnext-website-verification.${domain}`;
+    let records: string[][];
+    try {
+      records = await resolveTxt(txtName);
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code: unknown }).code)
+          : '';
+      if (['ENODATA', 'ENOTFOUND', 'ENONAME', 'ESERVFAIL'].includes(code)) {
+        throw new ValidationError(
+          `DNS TXT record at ${txtName} is not visible yet. Check propagation and retry.`,
+        );
+      }
+      throw err;
+    }
+    if (!records.some((r) => r.join('').includes(token))) {
+      throw new ValidationError(`TXT record at ${txtName} does not match verification token`);
+    }
+  }
+
   async verifyCustomDomain(user: User, websiteId: string): Promise<Website> {
     const website = await this.getFor(user, websiteId);
     if (!website.customDomain) {
       throw new ValidationError('No custom domain configured on this website');
+    }
+    if (website.customDomainVerificationToken) {
+      await this.assertWebsiteDnsVerified(
+        website.customDomain,
+        website.customDomainVerificationToken,
+      );
     }
     const updated = await this.uow.websites.update(website.id, {
       customDomainStatus: 'configuring',
@@ -280,6 +312,7 @@ export class WebsiteService {
     const website = await this.getFor(user, websiteId);
     const alias = website.domainAliases.find((a) => a.id === aliasId);
     if (!alias) throw new NotFoundError('Domain alias not found');
+    await this.assertWebsiteDnsVerified(alias.domain, alias.verificationToken);
     await this.uow.websites.updateAlias(alias.id, { status: 'configuring' });
     await this.uow.jobs.enqueue({
       instanceId: website.instanceId,

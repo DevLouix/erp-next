@@ -255,10 +255,10 @@ state.
    and ingress route were installed; certificate issuance may take additional
    time.
 
-To disconnect, use **Remove custom domain**. The worker removes the route first,
-then removes the Frappe alias. Remove the hostname's DNS record after the panel
-confirms removal. Instance deletion remains blocked while a custom domain is
-attached.
+To disconnect, use **Disconnect domain** and wait for removal to finish. The
+worker removes the route first, then removes the Frappe alias. Remove the
+hostname's DNS record after the panel confirms removal. Instance deletion
+remains blocked while a custom domain is attached.
 
 The route directory is control-plane input: limit write access to the platform
 worker and mount it read-only into Traefik. Do not make it writable by tenant

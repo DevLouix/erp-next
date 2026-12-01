@@ -270,6 +270,21 @@ function layout(title: string, body: string, user?: User | null): string {
     .password-match[data-match="no"] { color: var(--danger); }
     .password-generate { margin-top: .4rem; padding: .4rem .65rem !important; font-size: .82rem !important; }
     .domain-record { overflow-wrap: anywhere; border: 1px solid var(--line); border-radius: 7px; padding: .65rem .8rem; background: var(--bg); font: .8rem/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .domain-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .65rem; margin: 1rem 0; padding: 0; list-style: none; }
+    .domain-steps li { border-top: 2px solid var(--line); padding-top: .45rem; color: var(--muted); font-size: .76rem; }
+    .domain-steps li.complete { border-color: var(--accent-strong); color: var(--text); }
+    .domain-steps li.current { border-color: var(--accent); color: var(--accent-strong); font-weight: 650; }
+    .domain-steps li.failed { border-color: var(--danger); color: var(--danger); }
+    .domain-flow-heading { display: flex; align-items: start; justify-content: space-between; gap: 1rem; }
+    .domain-records { margin-top: .65rem; }
+    .domain-records th, .domain-records td { padding: .6rem .5rem; }
+    .domain-record-value { overflow-wrap: anywhere; font: .8rem/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .domain-copy { display: inline-flex; align-items: center; flex-wrap: wrap; gap: .4rem; }
+    button.domain-copy-button { min-height: 2rem; padding: .3rem .6rem; font-size: .75rem; }
+    .domain-copy-feedback { font-size: .75rem; }
+    .domain-help { margin-top: .8rem; border-top: 1px solid var(--line); padding-top: .8rem; }
+    .domain-help summary { color: var(--accent-strong); cursor: pointer; font-size: .82rem; font-weight: 580; }
+    .domain-error { border-left: 3px solid var(--danger); border-radius: 6px; padding: .55rem .75rem; }
     input[aria-invalid="true"] { border-color: var(--danger); }
     button[type=submit], button.action, a.primary {
       display: inline-flex;
@@ -347,6 +362,7 @@ function layout(title: string, body: string, user?: User | null): string {
       .table-wrap.instances-table { display: none; }
       .instance-cards { display: grid; gap: .75rem; }
       .instance-cards .card { margin-bottom: 0; }
+      .domain-steps { grid-template-columns: 1fr; gap: .4rem; }
     }
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; }
@@ -407,6 +423,22 @@ function layout(title: string, body: string, user?: User | null): string {
             button.disabled = true;
             button.dataset.originalLabel = button.textContent || '';
             button.textContent = 'Working...';
+          });
+        });
+      });
+      document.querySelectorAll('[data-copy-value]').forEach(function (button) {
+        button.addEventListener('click', function () {
+          var feedback = button.parentElement.querySelector('[data-copy-feedback]');
+          if (!navigator.clipboard || !navigator.clipboard.writeText) {
+            feedback.textContent = 'Clipboard access is unavailable. Select and copy the value.';
+            return;
+          }
+          navigator.clipboard.writeText(button.dataset.copyValue).then(function () {
+            button.textContent = 'Copied';
+            feedback.textContent = '';
+            window.setTimeout(function () { button.textContent = 'Copy'; }, 1800);
+          }).catch(function () {
+            feedback.textContent = 'Copy failed. Select and copy the value manually.';
           });
         });
       });
@@ -610,6 +642,145 @@ function instanceCard(instance: Instance): string {
   </article>`;
 }
 
+function domainCopyField(value: string): string {
+  const safeValue = escapeHtml(value);
+  return `<div class="domain-copy">
+    <code class="domain-record-value">${safeValue}</code>
+    <button type="button" class="action secondary domain-copy-button" data-copy-value="${safeValue}">Copy</button>
+    <span class="domain-copy-feedback muted" data-copy-feedback aria-live="polite"></span>
+  </div>`;
+}
+
+function customDomainPanel(instance: Instance, domainError?: string): string {
+  if (instance.status !== 'ready') return '';
+
+  const instancePath = `/dashboard/instances/${encodeURIComponent(instance.id)}`;
+  if (!instance.customDomain) {
+    return `<section class="card" aria-labelledby="customDomainHeading">
+      <h3 id="customDomainHeading">Custom domain</h3>
+      <p class="muted">Connect a domain you control to this workspace.</p>
+      ${domainError ? `<p class="error domain-error" role="alert">${escapeHtml(domainError)}</p>` : ''}
+      <form class="row" method="post" action="${instancePath}/domains">
+        <div>
+          <label for="customDomain">Hostname</label>
+          <input id="customDomain" type="text" name="domain" placeholder="erp.example.com" inputmode="url" autocomplete="off" spellcheck="false" required>
+          <p class="muted">Enter a hostname only — no https:// or page path.</p>
+        </div>
+        <button class="action" type="submit">Continue</button>
+      </form>
+    </section>`;
+  }
+
+  const domain = escapeHtml(instance.customDomain);
+  const status = instance.customDomainStatus ?? 'pending';
+  const statusLabel = {
+    pending: 'DNS setup required',
+    configuring: 'Setting up',
+    active: 'Connected',
+    failed: 'Setup needs attention',
+    removing: 'Disconnecting',
+  }[status];
+  const badgeClass = status === 'active' ? 'ready' : status === 'failed' ? 'failed' : 'pending';
+  const dnsStep = status === 'pending' ? 'current' : 'complete';
+  const setupStep = status === 'active'
+    ? 'complete'
+    : status === 'failed'
+      ? 'failed'
+      : status === 'configuring'
+        ? 'current'
+        : '';
+  const steps = status === 'removing'
+    ? ''
+    : `<ol class="domain-steps" aria-label="Custom domain setup progress">
+        <li class="complete">1. Domain added</li>
+        <li class="${dnsStep}" ${dnsStep === 'current' ? 'aria-current="step"' : ''}>2. DNS records</li>
+        <li class="${setupStep}" ${setupStep === 'current' || setupStep === 'failed' ? 'aria-current="step"' : ''}>3. Site routing</li>
+      </ol>`;
+  const txtName = `_erpnext-verification.${instance.customDomain}`;
+  const txtValue = `erpnext-domain-verification=${instance.customDomainVerificationToken ?? ''}`;
+  const dnsRecords = `<div class="table-wrap">
+    <table class="domain-records">
+      <thead><tr><th>Type</th><th>Name</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr>
+          <td>TXT · ownership</td>
+          <td>${domainCopyField(txtName)}</td>
+          <td>${domainCopyField(txtValue)}</td>
+        </tr>
+        <tr>
+          <td>CNAME · traffic</td>
+          <td>${domainCopyField(instance.customDomain)}</td>
+          <td>${domainCopyField(instance.hostname)}</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  <details class="domain-help">
+    <summary>Using a root domain or a DNS proxy?</summary>
+    <p class="muted">For a root domain such as <code>example.com</code>, use your DNS provider’s ALIAS, ANAME, or CNAME-flattening record to point to <code>${escapeHtml(instance.hostname)}</code>. If your provider does not support those, use the A/AAAA addresses that hostname resolves to. DNS must resolve directly to this workspace; disable proxy/CDN mode while connecting.</p>
+  </details>`;
+  const errorMessage = domainError
+    ? `<p class="error domain-error" role="alert">${escapeHtml(domainError)}</p>`
+    : '';
+  const workerError = instance.customDomainError
+    ? `<p class="error domain-error" role="alert">${escapeHtml(instance.customDomainError)}</p>`
+    : '';
+  const poll = status === 'configuring' || status === 'removing'
+    ? '<script>setTimeout(function () { location.reload(); }, 4000);</script>'
+    : '';
+
+  let stateContent = '';
+  if (status === 'pending') {
+    stateContent = `<p>At your DNS provider, add the records below. Once saved, check them here to connect the domain.</p>
+      ${dnsRecords}
+      <p class="muted">DNS updates can take a little while to appear. You can check again after they propagate.</p>
+      <div class="actions">
+        <form method="post" action="${instancePath}/domains/verify">
+          <button class="action" type="submit">Check DNS and continue</button>
+        </form>
+        <form method="post" action="${instancePath}/domains/remove" data-confirm="Cancel setup for ${domain}?" data-confirm-label="Cancel setup">
+          <button class="action secondary" type="submit">Cancel setup</button>
+        </form>
+      </div>`;
+  } else if (status === 'failed') {
+    stateContent = `<p>DNS ownership was confirmed, but workspace setup did not finish. Review the error and retry; your DNS records are shown below.</p>
+      ${workerError}
+      <details class="domain-help"><summary>Review required DNS records</summary>${dnsRecords}</details>
+      <div class="actions">
+        <form method="post" action="${instancePath}/domains/verify">
+          <button class="action" type="submit">Retry setup</button>
+        </form>
+        <form method="post" action="${instancePath}/domains/remove" data-confirm="Remove ${domain} from this workspace?" data-confirm-label="Remove domain">
+          <button class="action secondary" type="submit">Remove domain</button>
+        </form>
+      </div>`;
+  } else if (status === 'configuring') {
+    stateContent = '<p role="status">DNS is verified. We’re configuring ERPNext and requesting HTTPS. This page will update automatically.</p>';
+  } else if (status === 'removing') {
+    stateContent = '<p role="status">The domain is being disconnected. Remove its DNS records after this finishes.</p>';
+  } else {
+    stateContent = `<p>Your workspace is connected. HTTPS certificates are managed automatically and may take a few minutes to become available.</p>
+      <div class="actions">
+        <a class="primary" href="https://${domain}" target="_blank" rel="noopener noreferrer">Open custom domain</a>
+        <form method="post" action="${instancePath}/domains/remove" data-confirm="Disconnect ${domain} from this workspace? You will need to remove its DNS record separately." data-confirm-label="Disconnect domain">
+          <button class="action secondary" type="submit">Disconnect domain</button>
+        </form>
+      </div>`;
+  }
+
+  return `<section class="card" aria-labelledby="customDomainHeading">
+    <div class="domain-flow-heading">
+      <div><h3 id="customDomainHeading">Custom domain</h3><p class="muted">${domain}</p></div>
+      <span class="badge ${badgeClass}">${statusLabel}</span>
+    </div>
+    ${steps}
+    ${errorMessage}
+    ${status === 'failed' ? '' : workerError}
+    ${stateContent}
+    ${poll}
+  </section>`;
+}
+
 export function registerWebRoutes(
   app: FastifyInstance,
   deps: {
@@ -755,7 +926,7 @@ export function registerWebRoutes(
       latestJob?.type === 'provision' &&
       ['queued', 'running'].includes(latestJob.status);
     const canDelete = ready || failed;
-    const pageQuery = request.query as { error?: string };
+    const pageQuery = request.query as { error?: string; domainError?: string };
     const errorBox = pageQuery.error
       ? `<div class="card error" role="alert">${escapeHtml(pageQuery.error)}</div>`
       : '';
@@ -796,55 +967,7 @@ export function registerWebRoutes(
       latestJob?.type === 'credentials' && latestJob.status === 'failed';
     const credentialChangeSucceeded =
       latestJob?.type === 'credentials' && latestJob.status === 'succeeded';
-    const domainPending = ['configuring', 'removing'].includes(instance.customDomainStatus ?? '');
-    const customDomainPanel = ready
-      ? `<div class="card">
-        <h3>Custom domain</h3>
-        ${
-          instance.customDomain
-            ? `<p><strong>${escapeHtml(instance.customDomain)}</strong> · ${escapeHtml(instance.customDomainStatus ?? 'pending')}</p>
-              ${
-                instance.customDomainStatus === 'pending' || instance.customDomainStatus === 'failed'
-                  ? `<p>Add both DNS records below. The TXT record proves ownership; the CNAME points visitors to the platform ingress.</p>
-                    <p class="muted">TXT record</p>
-                    <div class="domain-record">Name: _erpnext-verification.${escapeHtml(instance.customDomain)}<br>Value: erpnext-domain-verification=${escapeHtml(instance.customDomainVerificationToken ?? '')}</div>
-                    <p class="muted">CNAME record (for subdomains)</p>
-                    <div class="domain-record">Name: ${escapeHtml(instance.customDomain)}<br>Target: ${escapeHtml(instance.hostname)}</div>
-                    <p>For a root/apex domain, use your DNS provider's ALIAS/ANAME or flattening feature, or A/AAAA records matching the ingress IPs (look them up from the assigned hostname). Use DNS-only mode rather than proxying through a CDN during verification. After DNS propagates, verify it here. The platform will configure Frappe, install the exact-host Traefik route, and request HTTPS automatically.</p>
-                    <div class="actions">
-                      <form method="post" action="/dashboard/instances/${encodeURIComponent(instance.id)}/domains/verify">
-                        <button class="action" type="submit">Verify DNS &amp; configure site</button>
-                      </form>
-                      <form method="post" action="/dashboard/instances/${encodeURIComponent(instance.id)}/domains/remove" data-confirm="Remove this custom domain?" data-confirm-label="Remove domain">
-                        <button class="action secondary" type="submit">Cancel</button>
-                      </form>
-                    </div>`
-                  : ''
-              }
-              ${domainPending ? '<p class="muted" role="status">Updating Frappe domain routing… this page will refresh automatically.</p><script>setTimeout(function () { location.reload(); }, 4000);</script>' : ''}
-              ${instance.customDomainError ? `<p class="err-text" role="alert">${escapeHtml(instance.customDomainError)}</p>` : ''}
-              ${
-                instance.customDomainStatus === 'active'
-                  ? `<p>Frappe and the ingress route are configured. Traefik will obtain and renew the HTTPS certificate automatically; allow a short time for issuance.</p>
-                    <p><a class="primary" href="https://${escapeHtml(instance.customDomain)}" target="_blank" rel="noopener noreferrer">Open custom domain</a></p>
-                    <p class="muted">To disconnect, remove the hostname here first. The platform removes its ingress route and Frappe alias; then remove the hostname's DNS record.</p>
-                    <form method="post" action="/dashboard/instances/${encodeURIComponent(instance.id)}/domains/remove" data-confirm="Remove this custom domain from the workspace?" data-confirm-label="Remove domain">
-                      <button class="action secondary" type="submit">Remove custom domain</button>
-                    </form>`
-                  : instance.customDomainStatus === 'removing'
-                    ? `<form method="post" action="/dashboard/instances/${encodeURIComponent(instance.id)}/domains/remove">
-                        <button class="action secondary" type="submit">Retry removal</button>
-                      </form>`
-                    : ''
-              }`
-            : `<p class="muted">Connect a domain you control to this ERPNext site. Use a subdomain such as <code>erp.example.com</code>.</p>
-              <form class="row" method="post" action="/dashboard/instances/${encodeURIComponent(instance.id)}/domains">
-                <div><label for="customDomain">Custom hostname</label><input id="customDomain" type="text" name="domain" placeholder="erp.example.com" autocomplete="url" required></div>
-                <button class="action" type="submit">Add custom domain</button>
-              </form>`
-        }
-      </div>`
-      : '';
+    const customDomain = customDomainPanel(instance, pageQuery.domainError);
     const credentialsPanel = ready
       ? `<div class="card">
         <h3>ERPNext login</h3>
@@ -892,7 +1015,7 @@ export function registerWebRoutes(
         ${poll}
       </div>`;
     const editableBody = `
-      ${customDomainPanel}
+      ${customDomain}
       ${credentialsPanel}
       <div class="card">
         <h3>Workspace settings</h3>
@@ -977,7 +1100,7 @@ export function registerWebRoutes(
     const parsed = customDomainFormBody.safeParse(request.body ?? {});
     if (!parsed.success) {
       const message = parsed.error.issues[0]?.message ?? 'Enter a valid custom hostname';
-      await reply.redirect(`/dashboard/instances/${encodeURIComponent(id)}?error=${encodeURIComponent(message)}`, 303);
+      await reply.redirect(`/dashboard/instances/${encodeURIComponent(id)}?domainError=${encodeURIComponent(message)}`, 303);
       return;
     }
     try {
@@ -985,7 +1108,7 @@ export function registerWebRoutes(
       await reply.redirect(`/dashboard/instances/${encodeURIComponent(id)}`, 303);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Could not add custom domain';
-      await reply.redirect(`/dashboard/instances/${encodeURIComponent(id)}?error=${encodeURIComponent(message)}`, 303);
+      await reply.redirect(`/dashboard/instances/${encodeURIComponent(id)}?domainError=${encodeURIComponent(message)}`, 303);
     }
   });
 
@@ -997,7 +1120,7 @@ export function registerWebRoutes(
       await reply.redirect(`/dashboard/instances/${encodeURIComponent(id)}`, 303);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Could not verify custom domain';
-      await reply.redirect(`/dashboard/instances/${encodeURIComponent(id)}?error=${encodeURIComponent(message)}`, 303);
+      await reply.redirect(`/dashboard/instances/${encodeURIComponent(id)}?domainError=${encodeURIComponent(message)}`, 303);
     }
   });
 
@@ -1009,7 +1132,7 @@ export function registerWebRoutes(
       await reply.redirect(`/dashboard/instances/${encodeURIComponent(id)}`, 303);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Could not remove custom domain';
-      await reply.redirect(`/dashboard/instances/${encodeURIComponent(id)}?error=${encodeURIComponent(message)}`, 303);
+      await reply.redirect(`/dashboard/instances/${encodeURIComponent(id)}?domainError=${encodeURIComponent(message)}`, 303);
     }
   });
 

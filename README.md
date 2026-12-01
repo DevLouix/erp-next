@@ -299,21 +299,23 @@ This requires one-time host-level Traefik setup; see
 [Custom-domain ingress on Dokploy](./docs/deployment.md#custom-domains-for-tenant-sites).
 
 1. In the instance's **Custom domain** panel, enter a hostname you control.
-2. Publish the displayed TXT ownership record and CNAME to the assigned
-   platform hostname. For an apex/root domain, use an ALIAS/ANAME/CNAME-flattening
-   record or A/AAAA records matching the ingress IPs (look them up from the
-   assigned hostname). Use DNS-only mode rather than proxying through a CDN
-   during verification.
-3. Click **Verify DNS & configure site** after the records propagate. The
-   platform verifies the TXT proof, configures the Frappe alias, installs the
-   exact-host Traefik route, and requests a certificate from its configured
-   resolver.
-4. Wait for DNS and certificate issuance, then test
-   `https://<custom-hostname>`. Traefik must be reachable on ports 80/443 and
-   have persistent ACME storage.
+   Enter the hostname only, without `https://` or a page path.
+2. Copy the displayed TXT ownership record and CNAME record into your DNS
+   provider. For a root/apex domain, use an ALIAS/ANAME/CNAME-flattening record
+   or A/AAAA records using the IP addresses returned for the assigned platform
+   hostname. Disable DNS proxying while connecting so verification can see the
+   platform ingress directly.
+3. Select **Check DNS and continue** after publishing the records. If DNS has
+   not propagated yet, the page explains what failed and you can retry later.
+   After verification, the platform configures Frappe, installs the exact-host
+   Traefik route, and requests a certificate from its configured resolver.
+4. Follow the setup status on the instance page. When it shows **Connected**,
+   open `https://<custom-hostname>`. Traefik must be reachable on ports 80/443
+   and have persistent ACME storage.
 
-To detach a hostname, use **Remove custom domain**. The worker removes the
-Traefik route before the Frappe alias; then remove the hostname's DNS record.
+To detach a hostname, use **Disconnect domain** and wait for removal to finish.
+The worker removes the Traefik route before the Frappe alias; then remove the
+hostname's DNS record.
 Unknown hostnames never match a catch-all tenant route.
 
 ## Reverse proxy, DNS and TLS

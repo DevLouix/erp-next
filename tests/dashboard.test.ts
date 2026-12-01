@@ -144,8 +144,10 @@ describe('dashboard presentation', () => {
   });
 
   it('guides the owner through custom-domain DNS verification and queues Frappe setup', async () => {
+    let dnsReady = false;
     ctx = await makeTestApp({}, {
       resolveTxt: async () => {
+        if (!dnsReady) return [];
         const instance = await ctx.store.findInstanceByCustomDomain('erp.acme.com');
         return [[`erpnext-domain-verification=${instance?.customDomainVerificationToken}`]];
       },
@@ -162,6 +164,15 @@ describe('dashboard presentation', () => {
     const instance = created.json().instance;
     await ctx.store.updateInstance(instance.id, { status: 'ready' });
     await ctx.store.completeJob((await ctx.store.findLatestJobForInstance(instance.id))!.id);
+
+    const emptyDomainScreen = await ctx.app.inject({
+      method: 'GET',
+      url: `/dashboard/instances/${encodeURIComponent(instance.id)}`,
+      headers: { cookie },
+    });
+    expect(emptyDomainScreen.body).toContain('Connect a domain you control');
+    expect(emptyDomainScreen.body).toContain('placeholder="erp.example.com"');
+    expect(emptyDomainScreen.body).toContain('no https:// or page path');
 
     const added = await ctx.app.inject({
       method: 'POST',
@@ -180,8 +191,28 @@ describe('dashboard presentation', () => {
       headers: { cookie },
     });
     expect(detail.body).toContain(`_erpnext-verification.erp.acme.com`);
-    expect(detail.body).toContain('CNAME record (for subdomains)');
-    expect(detail.body).toContain('install the exact-host Traefik route');
+    expect(detail.body).toContain('2. DNS records');
+    expect(detail.body).toContain('TXT · ownership');
+    expect(detail.body).toContain('CNAME · traffic');
+    expect(detail.body).toContain('data-copy-value="erpnext-domain-verification=');
+    expect(detail.body).toContain('Check DNS and continue');
+    expect(detail.body).toContain('Using a root domain or a DNS proxy?');
+
+    const notReady = await ctx.app.inject({
+      method: 'POST',
+      url: `/dashboard/instances/${encodeURIComponent(instance.id)}/domains/verify`,
+      headers: { cookie },
+    });
+    expect(notReady.statusCode).toBe(303);
+    const dnsErrorPage = await ctx.app.inject({
+      method: 'GET',
+      url: notReady.headers.location,
+      headers: { cookie },
+    });
+    expect(dnsErrorPage.body).toContain('class="error domain-error" role="alert"');
+    expect(dnsErrorPage.body).toContain('does not match the verification value');
+
+    dnsReady = true;
 
     const verified = await ctx.app.inject({
       method: 'POST',
@@ -191,6 +222,24 @@ describe('dashboard presentation', () => {
     expect(verified.statusCode).toBe(303);
     expect((await ctx.store.findInstanceById(instance.id))?.customDomainStatus).toBe('configuring');
     expect((await ctx.store.findLatestJobForInstance(instance.id))?.type).toBe('domain');
+
+    const configuring = await ctx.app.inject({
+      method: 'GET',
+      url: `/dashboard/instances/${encodeURIComponent(instance.id)}`,
+      headers: { cookie },
+    });
+    expect(configuring.body).toContain('Setting up');
+    expect(configuring.body).toContain('DNS is verified. We’re configuring ERPNext and requesting HTTPS.');
+
+    await ctx.store.updateInstance(instance.id, { customDomainStatus: 'active' });
+    const connected = await ctx.app.inject({
+      method: 'GET',
+      url: `/dashboard/instances/${encodeURIComponent(instance.id)}`,
+      headers: { cookie },
+    });
+    expect(connected.body).toContain('Connected');
+    expect(connected.body).toContain(`href="https://erp.acme.com"`);
+    expect(connected.body).toContain('Disconnect domain');
   });
 
   it('enables Retry after the provisioning job fails', async () => {

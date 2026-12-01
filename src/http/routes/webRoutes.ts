@@ -285,6 +285,21 @@ function layout(title: string, body: string, user?: User | null): string {
     .domain-help { margin-top: .8rem; border-top: 1px solid var(--line); padding-top: .8rem; }
     .domain-help summary { color: var(--accent-strong); cursor: pointer; font-size: .82rem; font-weight: 580; }
     .domain-error { border-left: 3px solid var(--danger); border-radius: 6px; padding: .55rem .75rem; }
+    .workspace-tabs { display: flex; gap: .3rem; overflow-x: auto; margin: 0 0 1.25rem; border-bottom: 1px solid var(--line); scrollbar-width: thin; }
+    .workspace-tab { display: inline-flex; min-height: 2.8rem; flex: 0 0 auto; align-items: center; border-bottom: 2px solid transparent; margin-bottom: -1px; padding: .45rem .9rem; color: var(--muted); font-size: .84rem; font-weight: 560; text-decoration: none; transition: background .16s, color .16s, border-color .16s; }
+    .workspace-tab:hover { background: var(--surface-raised); color: var(--text); text-decoration: none; }
+    .workspace-tab[aria-selected="true"] { border-color: var(--accent-strong); color: var(--text); font-weight: 650; }
+    .workspace-tab:focus-visible { outline-offset: -3px; }
+    .workspace-tab-panel:focus { outline: none; }
+    .workspace-tab-panel > .card:last-child { margin-bottom: 0; }
+    .workspace-page-heading { margin-bottom: 1.25rem; }
+    .workspace-back-link { display: inline-flex; margin-bottom: .85rem; color: var(--muted); font-size: .82rem; text-decoration: none; }
+    .workspace-back-link:hover { color: var(--accent-strong); text-decoration: underline; text-underline-offset: 3px; }
+    .workspace-status-heading, .workspace-section-heading { display: flex; align-items: start; justify-content: space-between; gap: 1rem; }
+    .workspace-status-heading h3, .workspace-section-heading h3 { margin-bottom: .35rem; }
+    .workspace-status-heading p, .workspace-section-heading p { margin: 0; }
+    .workspace-section-heading { align-items: center; margin-bottom: 1rem; }
+    .workspace-section-heading form { margin: 0; }
     input[aria-invalid="true"] { border-color: var(--danger); }
     button[type=submit], button.action, a.primary {
       display: inline-flex;
@@ -363,6 +378,8 @@ function layout(title: string, body: string, user?: User | null): string {
       .instance-cards { display: grid; gap: .75rem; }
       .instance-cards .card { margin-bottom: 0; }
       .domain-steps { grid-template-columns: 1fr; gap: .4rem; }
+      .workspace-section-heading { align-items: stretch; flex-direction: column; }
+      .workspace-section-heading form, .workspace-section-heading button { width: 100%; }
     }
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; }
@@ -442,6 +459,54 @@ function layout(title: string, body: string, user?: User | null): string {
           });
         });
       });
+      var workspaceTabs = document.querySelector('[data-workspace-tabs]');
+      if (workspaceTabs) {
+        var tabs = Array.from(workspaceTabs.querySelectorAll('[role="tab"]'));
+        var panels = Array.from(document.querySelectorAll('[data-workspace-tab-panel]'));
+        function activateTab(tab, updateHistory) {
+          tabs.forEach(function (item) {
+            var selected = item === tab;
+            item.setAttribute('aria-selected', String(selected));
+            item.tabIndex = selected ? 0 : -1;
+          });
+          panels.forEach(function (panel) {
+            panel.hidden = panel.dataset.workspaceTabPanel !== tab.dataset.tab;
+          });
+          if (updateHistory) {
+            var url = new URL(window.location.href);
+            url.searchParams.set('tab', tab.dataset.tab);
+            window.history.pushState({}, '', url);
+          }
+        }
+        var initiallySelectedTab = tabs.find(function (tab) {
+          return tab.getAttribute('aria-selected') === 'true';
+        });
+        if (initiallySelectedTab) activateTab(initiallySelectedTab, false);
+        workspaceTabs.addEventListener('click', function (event) {
+          var tab = event.target.closest('[role="tab"]');
+          if (!tab || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          activateTab(tab, true);
+        });
+        workspaceTabs.addEventListener('keydown', function (event) {
+          var index = tabs.indexOf(event.target);
+          if (index < 0) return;
+          var nextIndex = index;
+          if (event.key === 'ArrowRight') nextIndex = (index + 1) % tabs.length;
+          else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + tabs.length) % tabs.length;
+          else if (event.key === 'Home') nextIndex = 0;
+          else if (event.key === 'End') nextIndex = tabs.length - 1;
+          else return;
+          event.preventDefault();
+          tabs[nextIndex].focus();
+          activateTab(tabs[nextIndex], true);
+        });
+        window.addEventListener('popstate', function () {
+          var selected = new URL(window.location.href).searchParams.get('tab');
+          var tab = tabs.find(function (item) { return item.dataset.tab === selected; });
+          if (tab) activateTab(tab, false);
+        });
+      }
       var confirmDialog = document.querySelector('[data-confirm-dialog]');
       if (confirmDialog) {
         var confirmForm = null;
@@ -660,7 +725,7 @@ function customDomainPanel(instance: Instance, domainError?: string): string {
       <h3 id="customDomainHeading">Custom domain</h3>
       <p class="muted">Connect a domain you control to this workspace.</p>
       ${domainError ? `<p class="error domain-error" role="alert">${escapeHtml(domainError)}</p>` : ''}
-      <form class="row" method="post" action="${instancePath}/domains">
+      <form class="row" method="post" action="${instancePath}/domains?tab=domains">
         <div>
           <label for="customDomain">Hostname</label>
           <input id="customDomain" type="text" name="domain" placeholder="erp.example.com" inputmode="url" autocomplete="off" spellcheck="false" required>
@@ -725,9 +790,6 @@ function customDomainPanel(instance: Instance, domainError?: string): string {
   const workerError = instance.customDomainError
     ? `<p class="error domain-error" role="alert">${escapeHtml(instance.customDomainError)}</p>`
     : '';
-  const poll = status === 'configuring' || status === 'removing'
-    ? '<script>setTimeout(function () { location.reload(); }, 4000);</script>'
-    : '';
 
   let stateContent = '';
   if (status === 'pending') {
@@ -735,10 +797,10 @@ function customDomainPanel(instance: Instance, domainError?: string): string {
       ${dnsRecords}
       <p class="muted">DNS updates can take a little while to appear. You can check again after they propagate.</p>
       <div class="actions">
-        <form method="post" action="${instancePath}/domains/verify">
+        <form method="post" action="${instancePath}/domains/verify?tab=domains">
           <button class="action" type="submit">Check DNS and continue</button>
         </form>
-        <form method="post" action="${instancePath}/domains/remove" data-confirm="Cancel setup for ${domain}?" data-confirm-label="Cancel setup">
+        <form method="post" action="${instancePath}/domains/remove?tab=domains" data-confirm="Cancel setup for ${domain}?" data-confirm-label="Cancel setup">
           <button class="action secondary" type="submit">Cancel setup</button>
         </form>
       </div>`;
@@ -747,10 +809,10 @@ function customDomainPanel(instance: Instance, domainError?: string): string {
       ${workerError}
       <details class="domain-help"><summary>Review required DNS records</summary>${dnsRecords}</details>
       <div class="actions">
-        <form method="post" action="${instancePath}/domains/verify">
+        <form method="post" action="${instancePath}/domains/verify?tab=domains">
           <button class="action" type="submit">Retry setup</button>
         </form>
-        <form method="post" action="${instancePath}/domains/remove" data-confirm="Remove ${domain} from this workspace?" data-confirm-label="Remove domain">
+        <form method="post" action="${instancePath}/domains/remove?tab=domains" data-confirm="Remove ${domain} from this workspace?" data-confirm-label="Remove domain">
           <button class="action secondary" type="submit">Remove domain</button>
         </form>
       </div>`;
@@ -762,7 +824,7 @@ function customDomainPanel(instance: Instance, domainError?: string): string {
     stateContent = `<p>Your workspace is connected. HTTPS certificates are managed automatically and may take a few minutes to become available.</p>
       <div class="actions">
         <a class="primary" href="https://${domain}" target="_blank" rel="noopener noreferrer">Open custom domain</a>
-        <form method="post" action="${instancePath}/domains/remove" data-confirm="Disconnect ${domain} from this workspace? You will need to remove its DNS record separately." data-confirm-label="Disconnect domain">
+        <form method="post" action="${instancePath}/domains/remove?tab=domains" data-confirm="Disconnect ${domain} from this workspace? You will need to remove its DNS record separately." data-confirm-label="Disconnect domain">
           <button class="action secondary" type="submit">Disconnect domain</button>
         </form>
       </div>`;
@@ -777,8 +839,39 @@ function customDomainPanel(instance: Instance, domainError?: string): string {
     ${errorMessage}
     ${status === 'failed' ? '' : workerError}
     ${stateContent}
-    ${poll}
   </section>`;
+}
+
+interface WorkspaceTab {
+  id: string;
+  label: string;
+  content: string;
+}
+
+function renderWorkspaceTabs(tabs: WorkspaceTab[], activeTab: string): string {
+  const tabList = `<div class="workspace-tabs" data-workspace-tabs role="tablist" aria-label="Workspace sections">
+    ${tabs.map((tab) => `<a class="workspace-tab" id="tab-${tab.id}" href="?tab=${tab.id}" role="tab" aria-controls="panel-${tab.id}" aria-selected="${tab.id === activeTab}" tabindex="0" data-tab="${tab.id}">${tab.label}</a>`).join('')}
+  </div>`;
+  const panels = tabs
+    .map((tab) => `<section class="workspace-tab-panel" id="panel-${tab.id}" role="tabpanel" aria-labelledby="tab-${tab.id}" tabindex="0" data-workspace-tab-panel="${tab.id}" ${tab.id === activeTab ? '' : 'hidden'}>${tab.content}</section>`)
+    .join('');
+  return `${tabList}<div class="workspace-tab-panels">${panels}</div>`;
+}
+
+function refreshActiveWorkspaceTab(tab: string, delayMs: number): string {
+  return `<script>window.setTimeout(function () {
+    var activeTab = new URLSearchParams(window.location.search).get('tab') || 'overview';
+    if (activeTab === ${JSON.stringify(tab)}) window.location.reload();
+  }, ${delayMs});</script>`;
+}
+
+function instanceTabUrl(
+  instanceId: string,
+  tab: string,
+  params: Record<string, string> = {},
+): string {
+  const query = new URLSearchParams({ ...params, tab });
+  return `/dashboard/instances/${encodeURIComponent(instanceId)}?${query}`;
 }
 
 export function registerWebRoutes(
@@ -926,25 +1019,20 @@ export function registerWebRoutes(
       latestJob?.type === 'provision' &&
       ['queued', 'running'].includes(latestJob.status);
     const canDelete = ready || failed;
-    const pageQuery = request.query as { error?: string; domainError?: string };
+    const pageQuery = request.query as { error?: string; domainError?: string; tab?: string };
     const errorBox = pageQuery.error
       ? `<div class="card error" role="alert">${escapeHtml(pageQuery.error)}</div>`
       : '';
+    const availableTabIds = ready
+      ? ['overview', 'domains', 'access', 'backups', 'settings']
+      : ['overview', 'settings'];
+    const requestedTab = pageQuery.tab ?? 'overview';
+    const activeTab = availableTabIds.includes(requestedTab) ? requestedTab : 'overview';
     const urlLine = ready
       ? `<p><a class="primary" href="https://${escapeHtml(instance.hostname)}" target="_blank" rel="noopener">Open ERPNext</a></p>`
       : '';
     const errorLine = instance.errorMessage
       ? `<p class="err-text">Last error: ${escapeHtml(instance.errorMessage)}</p>`
-      : '';
-    const poll = !ready && !failed
-      ? `<script>
-      (function poll(){
-        fetch('/api/instances/${encodeURIComponent(instance.id)}', { headers: { 'Accept': 'application/json' } })
-          .then(r => r.ok ? r.json() : null)
-          .then(d => { if (d) { location.reload(); } else { setTimeout(poll, 5000); } })
-          .catch(() => setTimeout(poll, 3000));
-      })();
-      </script>`
       : '';
     const backupRows = siteBackups.length
       ? siteBackups.map((backup) => {
@@ -960,7 +1048,6 @@ export function registerWebRoutes(
         }).join('')
       : '<tr><td colspan="3" class="muted">No full-site backups yet.</td></tr>';
     const backupPending = siteBackups.some((backup) => backup.status === 'queued' || backup.status === 'running');
-    const backupPoll = backupPending ? '<script>setTimeout(function(){ location.reload(); }, 5000);</script>' : '';
     const credentialChangePending =
       latestJob?.type === 'credentials' && ['queued', 'running'].includes(latestJob.status);
     const credentialChangeFailed =
@@ -982,7 +1069,6 @@ export function registerWebRoutes(
             ? '<p class="muted" role="status">Password change is being applied. Keep using your current password until the operation completes.</p>'
             : ''
         }
-        ${credentialChangePending ? '<script>setTimeout(function () { location.reload(); }, 3000);</script>' : ''}
         ${
           credentialChangeSucceeded
             ? '<p class="muted" role="status">Administrator password updated successfully.</p>'
@@ -993,92 +1079,114 @@ export function registerWebRoutes(
             ? `<p class="err-text">Password change failed: ${escapeHtml(latestJob?.lastError ?? 'unknown error')}. The saved current password is unchanged; submit a new password to retry.</p>`
             : ''
         }
-        <form class="row" method="post" action="/dashboard/instances/${encodeURIComponent(instance.id)}/credentials" data-password-form>
+        <form class="row" method="post" action="/dashboard/instances/${encodeURIComponent(instance.id)}/credentials?tab=access" data-password-form>
           ${passwordFields('newAdminPassword', 'confirmNewAdminPassword', 'New Administrator password', 'Confirm new password', credentialChangePending)}
           <button class="action" type="submit" ${credentialChangePending ? 'disabled' : ''}>${hasLoginCredentials ? 'Change password' : 'Set password'}</button>
         </form>
         <p class="muted">Passwords are encrypted in platform storage. A password change is applied by the worker and remains pending until successful. If you change the password directly in ERPNext, its one-way hash cannot be recovered here; update it through this panel to keep recovery in sync.</p>
       </div>`
       : '';
+    const overviewPanel = `<section class="card operation-progress ${failed ? 'failed' : ''}">
+      <div class="workspace-status-heading">
+        <div><h3>Workspace status</h3><p class="muted">${hostnameLink(instance.hostname)} · ${escapeHtml(instance.siteName)}</p></div>
+        ${statusBadge(instance.status)}
+      </div>
+      ${errorLine}
+      <p class="muted">Provisioning attempts: ${latestJob?.attempts ?? 0} / ${latestJob?.maxAttempts ?? 0}</p>
+    </section>
+    ${
+      instance.status !== 'ready' && instance.status !== 'deleting'
+        ? `<section class="card ${failed || retryAvailable ? 'warning' : 'operation-progress'}">
+      <h3>${failed || retryAvailable ? 'Provisioning needs attention' : 'Provisioning status'}</h3>
+      <p>${retryAvailable
+        ? 'The last provisioning attempt failed. Retry keeps your site URL but removes any partial, not-ready setup before provisioning again.'
+        : failed
+          ? 'This failed operation cannot be retried as a provisioning attempt.'
+          : 'Retry becomes available if provisioning fails. It is disabled while your workspace is being built.'}</p>
+      <form method="post" action="/dashboard/instances/${encodeURIComponent(instance.id)}/retry">
+        <button class="action" type="submit" ${retryAvailable ? '' : 'disabled'}>Retry provisioning</button>
+      </form>
+    </section>`
+        : ''
+    }
+    ${
+      canStopProvisioning
+        ? `<section class="card warning">
+      <h3>Provisioning is taking too long?</h3>
+      <p>Stop this provisioning job if it appears stuck. The incomplete setup remains in place until you retry; retrying removes that partial setup before provisioning again.</p>
+      <form method="post" action="/dashboard/instances/${encodeURIComponent(instance.id)}/stop" data-confirm="Stop provisioning for ${escapeHtml(instance.hostname)}?" data-confirm-label="Stop provisioning">
+        <button class="action danger" type="submit">Stop provisioning</button>
+      </form>
+    </section>`
+        : ''
+    }`;
+    const backupPanel = `<section class="card">
+      <div class="workspace-section-heading">
+        <div><h3>Full-site backups</h3><p class="muted">Database and uploaded files, stored on the persistent backup volume.</p></div>
+        <form method="post" action="/dashboard/instances/${encodeURIComponent(instance.id)}/backups?tab=backups">
+          <button class="action secondary" type="submit">Create backup</button>
+        </form>
+      </div>
+      <div class="table-wrap"><table><thead><tr><th>Created</th><th>Status</th><th>Files / details</th></tr></thead><tbody>${backupRows}</tbody></table></div>
+    </section>`;
+    const settingsPanel = `<section class="card">
+      <h3>Workspace settings</h3>
+      <form class="row" method="post" action="/dashboard/instances/${encodeURIComponent(instance.id)}/update?tab=settings">
+        <div>
+          <label for="companyName">Display name</label>
+          <input id="companyName" type="text" name="name" value="${escapeHtml(instance.companyName)}" maxlength="100" required ${instance.status === 'deleting' ? 'disabled' : ''}>
+        </div>
+        <button class="action secondary" type="submit" ${instance.status === 'deleting' ? 'disabled' : ''}>Save changes</button>
+      </form>
+      <p class="muted">Changing this label does not rename your ERPNext site or change its URL.</p>
+    </section>
+    ${
+      canDelete
+        ? `<section class="card danger-zone">
+      <h3>Delete workspace</h3>
+      <p class="err-text">This permanently removes the ERPNext site, database, and uploaded files. Download a full-site backup first.</p>
+      <form class="row" method="post" action="/dashboard/instances/${encodeURIComponent(instance.id)}/delete?tab=settings" data-confirm="This permanently deletes all ERPNext data for ${escapeHtml(instance.hostname)}. Continue?" data-confirm-label="Delete permanently">
+        <div>
+          <label for="confirmSiteName">Type ${escapeHtml(instance.hostname)} to confirm</label>
+          <input id="confirmSiteName" type="text" name="confirmSiteName" autocomplete="off" required>
+        </div>
+        <button class="action danger" type="submit">Permanently delete site</button>
+      </form>
+    </section>`
+        : ''
+    }`;
+    const tabs: WorkspaceTab[] = [
+      { id: 'overview', label: 'Overview', content: overviewPanel },
+      ...(ready
+        ? [
+            { id: 'domains', label: 'Domains', content: customDomain },
+            { id: 'access', label: 'Access', content: credentialsPanel },
+            { id: 'backups', label: 'Backups', content: backupPanel },
+          ]
+        : []),
+      { id: 'settings', label: 'Settings', content: settingsPanel },
+    ];
+    const tabPoll = activeTab === 'overview' && !ready && !failed
+      ? refreshActiveWorkspaceTab('overview', 5000)
+      : activeTab === 'domains' && ['configuring', 'removing'].includes(instance.customDomainStatus ?? '')
+        ? refreshActiveWorkspaceTab('domains', 4000)
+        : activeTab === 'access' && credentialChangePending
+          ? refreshActiveWorkspaceTab('access', 3000)
+          : activeTab === 'backups' && backupPending
+            ? refreshActiveWorkspaceTab('backups', 5000)
+            : '';
     const body = `
       ${errorBox}
-      <div class="page-heading">
-        <div><p class="muted">Workspace details</p><h2>${escapeHtml(instance.companyName)}</h2></div>
-        ${urlLine}
-      </div>
-      <div class="card operation-progress ${failed ? 'failed' : ''}">
-        <p class="muted">${hostnameLink(instance.hostname)} · ${escapeHtml(instance.siteName)}</p>
-        <p>Status: ${statusBadge(instance.status)}</p>
-        ${errorLine}
-        <p class="muted">Latest operation attempts: ${latestJob?.attempts ?? 0} / ${latestJob?.maxAttempts ?? 0}</p>
-        <p class="dashboard-back-link-row"><a class="dashboard-back-link" href="/dashboard">Back to dashboard</a></p>
-        ${poll}
-      </div>`;
-    const editableBody = `
-      ${customDomain}
-      ${credentialsPanel}
-      <div class="card">
-        <h3>Workspace settings</h3>
-        <form class="row" method="post" action="/dashboard/instances/${encodeURIComponent(instance.id)}/update">
-          <div>
-            <label for="companyName">Display name</label>
-            <input id="companyName" type="text" name="name" value="${escapeHtml(instance.companyName)}" maxlength="100" required ${instance.status === 'deleting' ? 'disabled' : ''}>
-          </div>
-          <button class="action secondary" type="submit" ${instance.status === 'deleting' ? 'disabled' : ''}>Save changes</button>
-        </form>
-        <p class="muted">Changing this label does not rename your ERPNext site or change its URL.</p>
-      </div>
-      ${
-        instance.status !== 'ready' && instance.status !== 'deleting'
-          ? `<div class="card ${failed || retryAvailable ? 'warning' : 'operation-progress'}">
-        <h3>${failed || retryAvailable ? 'Provisioning needs attention' : 'Provisioning status'}</h3>
-        <p>${retryAvailable
-          ? 'The last provisioning attempt failed. Retry keeps your site URL but removes any partial, not-ready setup before provisioning again.'
-          : failed
-            ? 'This failed operation cannot be retried as a provisioning attempt.'
-            : 'Retry becomes available if provisioning fails. It is disabled while your workspace is being built.'}</p>
-        <form method="post" action="/dashboard/instances/${encodeURIComponent(instance.id)}/retry">
-          <button class="action" type="submit" ${retryAvailable ? '' : 'disabled'}>Retry provisioning</button>
-        </form>
-      </div>`
-          : ''
-      }
-      ${
-        canStopProvisioning
-          ? `<div class="card warning">
-        <h3>Provisioning is taking too long?</h3>
-        <p>Stop this provisioning job if it appears stuck. The incomplete setup remains in place until you retry; retrying removes that partial setup before provisioning again.</p>
-        <form method="post" action="/dashboard/instances/${encodeURIComponent(instance.id)}/stop" data-confirm="Stop provisioning for ${escapeHtml(instance.hostname)}?" data-confirm-label="Stop provisioning">
-          <button class="action danger" type="submit">Stop provisioning</button>
-        </form>
-      </div>`
-          : ''
-      }
-      <div class="card">
-        <div class="page-heading"><div><h3>Full-site backups</h3><p class="muted">Includes the MariaDB database and public/private files. Completed backups are stored on the persistent backup volume.</p></div>
-          <form method="post" action="/dashboard/instances/${encodeURIComponent(instance.id)}/backups">
-            <button class="action secondary" type="submit" ${instance.status !== 'ready' ? 'disabled' : ''}>Create backup</button>
-          </form>
+      <div class="workspace-page-heading">
+        <a class="workspace-back-link" href="/dashboard">← All workspaces</a>
+        <div class="page-heading">
+          <div><p class="muted">Workspace</p><h2>${escapeHtml(instance.companyName)}</h2></div>
+          ${urlLine}
         </div>
-        <div class="table-wrap"><table><thead><tr><th>Created</th><th>Status</th><th>Files / details</th></tr></thead><tbody>${backupRows}</tbody></table></div>
-        ${backupPoll}
       </div>
-      ${
-        canDelete
-          ? `<div class="card danger-zone">
-        <h3>Danger zone</h3>
-        <p class="err-text">Permanent deletion removes the ERPNext site, its MariaDB database, and its uploaded files. This cannot be undone. Download a full site backup first.</p>
-        <form class="row" method="post" action="/dashboard/instances/${encodeURIComponent(instance.id)}/delete" data-confirm="This permanently deletes all ERPNext data for ${escapeHtml(instance.hostname)}. Continue?" data-confirm-label="Delete permanently">
-          <div>
-            <label for="confirmSiteName">Type ${escapeHtml(instance.hostname)} to confirm</label>
-            <input id="confirmSiteName" type="text" name="confirmSiteName" autocomplete="off" required>
-          </div>
-          <button class="action danger" type="submit">Permanently delete site</button>
-        </form>
-      </div>`
-          : ''
-      }`;
-    reply.type('text/html').send(layout(instance.hostname, `${body}${editableBody}`, user));
+      ${renderWorkspaceTabs(tabs, activeTab)}
+      ${tabPoll}`;
+    reply.type('text/html').send(layout(instance.hostname, body, user));
   });
 
   app.post('/dashboard/instances/:id/update', { preHandler: requirePageAuth }, async (request, reply) => {
@@ -1087,10 +1195,10 @@ export function registerWebRoutes(
     const body = updateFormBody.parse(request.body ?? {});
     try {
       await instanceService.updateFor(user, id, body.name);
-      await reply.redirect(`/dashboard/instances/${encodeURIComponent(id)}`, 303);
+      await reply.redirect(instanceTabUrl(id, 'settings'), 303);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Could not update instance';
-      await reply.redirect(`/dashboard/instances/${encodeURIComponent(id)}?error=${encodeURIComponent(message)}`, 303);
+      await reply.redirect(instanceTabUrl(id, 'settings', { error: message }), 303);
     }
   });
 
@@ -1100,15 +1208,15 @@ export function registerWebRoutes(
     const parsed = customDomainFormBody.safeParse(request.body ?? {});
     if (!parsed.success) {
       const message = parsed.error.issues[0]?.message ?? 'Enter a valid custom hostname';
-      await reply.redirect(`/dashboard/instances/${encodeURIComponent(id)}?domainError=${encodeURIComponent(message)}`, 303);
+      await reply.redirect(instanceTabUrl(id, 'domains', { domainError: message }), 303);
       return;
     }
     try {
       await instanceService.addCustomDomain(user, id, parsed.data.domain);
-      await reply.redirect(`/dashboard/instances/${encodeURIComponent(id)}`, 303);
+      await reply.redirect(instanceTabUrl(id, 'domains'), 303);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Could not add custom domain';
-      await reply.redirect(`/dashboard/instances/${encodeURIComponent(id)}?domainError=${encodeURIComponent(message)}`, 303);
+      await reply.redirect(instanceTabUrl(id, 'domains', { domainError: message }), 303);
     }
   });
 
@@ -1117,10 +1225,10 @@ export function registerWebRoutes(
     const { id } = request.params as { id: string };
     try {
       await instanceService.verifyCustomDomain(user, id);
-      await reply.redirect(`/dashboard/instances/${encodeURIComponent(id)}`, 303);
+      await reply.redirect(instanceTabUrl(id, 'domains'), 303);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Could not verify custom domain';
-      await reply.redirect(`/dashboard/instances/${encodeURIComponent(id)}?domainError=${encodeURIComponent(message)}`, 303);
+      await reply.redirect(instanceTabUrl(id, 'domains', { domainError: message }), 303);
     }
   });
 
@@ -1129,10 +1237,10 @@ export function registerWebRoutes(
     const { id } = request.params as { id: string };
     try {
       await instanceService.removeCustomDomain(user, id);
-      await reply.redirect(`/dashboard/instances/${encodeURIComponent(id)}`, 303);
+      await reply.redirect(instanceTabUrl(id, 'domains'), 303);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Could not remove custom domain';
-      await reply.redirect(`/dashboard/instances/${encodeURIComponent(id)}?domainError=${encodeURIComponent(message)}`, 303);
+      await reply.redirect(instanceTabUrl(id, 'domains', { domainError: message }), 303);
     }
   });
 
@@ -1142,16 +1250,16 @@ export function registerWebRoutes(
     const parsed = credentialsFormBody.safeParse(request.body ?? {});
     if (!parsed.success) {
       const message = parsed.error.issues[0]?.message ?? 'Please check the password fields';
-      await reply.redirect(`/dashboard/instances/${encodeURIComponent(id)}?error=${encodeURIComponent(message)}`, 303);
+      await reply.redirect(instanceTabUrl(id, 'access', { error: message }), 303);
       return;
     }
     const body = parsed.data;
     try {
       await instanceService.changeLoginPassword(user, id, body.adminPassword);
-      await reply.redirect(`/dashboard/instances/${encodeURIComponent(id)}`, 303);
+      await reply.redirect(instanceTabUrl(id, 'access'), 303);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Could not change login password';
-      await reply.redirect(`/dashboard/instances/${encodeURIComponent(id)}?error=${encodeURIComponent(message)}`, 303);
+      await reply.redirect(instanceTabUrl(id, 'access', { error: message }), 303);
     }
   });
 
@@ -1173,10 +1281,10 @@ export function registerWebRoutes(
     const { id } = request.params as { id: string };
     try {
       await siteBackupService.request(user, id);
-      await reply.redirect(`/dashboard/instances/${encodeURIComponent(id)}`, 303);
+      await reply.redirect(instanceTabUrl(id, 'backups'), 303);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Could not start site backup';
-      await reply.redirect(`/dashboard/instances/${encodeURIComponent(id)}?error=${encodeURIComponent(message)}`, 303);
+      await reply.redirect(instanceTabUrl(id, 'backups', { error: message }), 303);
     }
   });
 

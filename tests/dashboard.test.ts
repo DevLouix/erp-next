@@ -54,10 +54,12 @@ describe('dashboard presentation', () => {
       headers: { cookie },
     });
 
+    expect(detail.body).toContain('data-workspace-tabs role="tablist"');
+    expect(detail.body).toContain('>Overview</a>');
     expect(detail.body).toContain('Retry provisioning');
     expect(detail.body).toMatch(/Retry provisioning<\/button>/);
     expect(detail.body).toContain('disabled>Retry provisioning</button>');
-    expect(detail.body).toContain('<a class="dashboard-back-link" href="/dashboard">Back to dashboard</a>');
+    expect(detail.body).toContain('<a class="workspace-back-link" href="/dashboard">← All workspaces</a>');
   });
 
   it('returns a helpful dashboard message for mismatched creation passwords', async () => {
@@ -93,9 +95,12 @@ describe('dashboard presentation', () => {
 
     const detail = await ctx.app.inject({
       method: 'GET',
-      url: `/dashboard/instances/${encodeURIComponent(instance.id)}`,
+      url: `/dashboard/instances/${encodeURIComponent(instance.id)}?tab=access`,
       headers: { cookie },
     });
+    expect(detail.body).toContain('id="tab-access" href="?tab=access" role="tab" aria-controls="panel-access" aria-selected="true" tabindex="0"');
+    expect(detail.body).toContain('id="panel-access" role="tabpanel" aria-labelledby="tab-access" tabindex="0" data-workspace-tab-panel="access"');
+    expect(detail.body).toContain('id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" tabindex="0" data-workspace-tab-panel="overview" hidden');
     expect(detail.body).toContain('ERPNext login');
     expect(detail.body).toContain('Administrator');
     expect(detail.body).toContain('change the password below');
@@ -139,7 +144,9 @@ describe('dashboard presentation', () => {
       },
     });
     expect(changed.statusCode).toBe(303);
-    expect(changed.headers.location).toContain(encodeURIComponent('Administrator passwords do not match'));
+    const redirect = new URL(changed.headers.location as string, 'http://localhost');
+    expect(redirect.searchParams.get('error')).toBe('Administrator passwords do not match');
+    expect(redirect.searchParams.get('tab')).toBe('access');
     expect((await ctx.store.findLatestJobForInstance(instance.id))?.type).toBe('provision');
   });
 
@@ -167,7 +174,7 @@ describe('dashboard presentation', () => {
 
     const emptyDomainScreen = await ctx.app.inject({
       method: 'GET',
-      url: `/dashboard/instances/${encodeURIComponent(instance.id)}`,
+      url: `/dashboard/instances/${encodeURIComponent(instance.id)}?tab=domains`,
       headers: { cookie },
     });
     expect(emptyDomainScreen.body).toContain('Connect a domain you control');
@@ -187,7 +194,7 @@ describe('dashboard presentation', () => {
 
     const detail = await ctx.app.inject({
       method: 'GET',
-      url: `/dashboard/instances/${encodeURIComponent(instance.id)}`,
+      url: `/dashboard/instances/${encodeURIComponent(instance.id)}?tab=domains`,
       headers: { cookie },
     });
     expect(detail.body).toContain(`_erpnext-verification.erp.acme.com`);
@@ -225,7 +232,7 @@ describe('dashboard presentation', () => {
 
     const configuring = await ctx.app.inject({
       method: 'GET',
-      url: `/dashboard/instances/${encodeURIComponent(instance.id)}`,
+      url: `/dashboard/instances/${encodeURIComponent(instance.id)}?tab=domains`,
       headers: { cookie },
     });
     expect(configuring.body).toContain('Setting up');
@@ -234,7 +241,7 @@ describe('dashboard presentation', () => {
     await ctx.store.updateInstance(instance.id, { customDomainStatus: 'active' });
     const connected = await ctx.app.inject({
       method: 'GET',
-      url: `/dashboard/instances/${encodeURIComponent(instance.id)}`,
+      url: `/dashboard/instances/${encodeURIComponent(instance.id)}?tab=domains`,
       headers: { cookie },
     });
     expect(connected.body).toContain('Connected');

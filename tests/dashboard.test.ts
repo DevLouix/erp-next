@@ -13,7 +13,7 @@ afterEach(async () => {
 });
 
 describe('dashboard presentation', () => {
-  it('links hostnames externally, styles Manage, and disables Retry while provisioning', async () => {
+  it('links hostnames externally and presents focused setup feedback while provisioning', async () => {
     ctx = await makeTestApp();
     const { cookie } = await loginAs(ctx, { sub: 'owner', email: 'owner@example.test' });
     const created = await ctx.app.inject({
@@ -33,20 +33,16 @@ describe('dashboard presentation', () => {
     expect(dashboard.body).toContain(`href="https://${instance.hostname}"`);
     expect(dashboard.body).toContain('class="external-link-icon"');
     expect(dashboard.body).toContain('class="manage-link"');
+    expect(dashboard.body).toContain('href="/assets/platform.css"');
+    expect(dashboard.body).toContain('src="/assets/platform.js" defer');
+    expect(dashboard.body).toMatch(/<time datetime="[^"]+" data-local-time>/);
     expect(dashboard.body).toContain('data-theme-toggle');
-    expect(dashboard.body).toContain("localStorage.setItem('erpnext-hosting-theme'");
     expect(dashboard.body).toContain('class="brand"');
-    expect(dashboard.body).toContain('--bg: #f7f6f2');
-    expect(dashboard.body).toContain('backdrop-filter: blur(16px)');
-    expect(dashboard.body).toContain('@media (max-width: 700px)');
-    expect(dashboard.body).toContain("prefers-color-scheme: dark");
     expect(dashboard.body).toContain('name="adminPassword"');
     expect(dashboard.body).toContain('name="confirmAdminPassword"');
     expect(dashboard.body).toContain('data-password-generate');
     expect(dashboard.body).toContain('data-password-meter');
     expect(dashboard.body).toContain('aria-controls="adminPassword"');
-    expect(dashboard.body).toContain('Passwords do not match yet.');
-    expect(dashboard.body).toContain('reportValidity()');
 
     const detail = await ctx.app.inject({
       method: 'GET',
@@ -55,11 +51,26 @@ describe('dashboard presentation', () => {
     });
 
     expect(detail.body).toContain('data-workspace-tabs role="tablist"');
+    expect(detail.body).toContain('Preparing your workspace');
+    expect(detail.body).toContain('aria-live="polite"');
     expect(detail.body).toContain('>Overview</a>');
-    expect(detail.body).toContain('Retry provisioning');
-    expect(detail.body).toMatch(/Retry provisioning<\/button>/);
-    expect(detail.body).toContain('disabled>Retry provisioning</button>');
+    expect(detail.body).not.toContain('disabled>Retry provisioning</button>');
     expect(detail.body).toContain('<a class="workspace-back-link" href="/dashboard">← All workspaces</a>');
+
+    const stylesheet = await ctx.app.inject({ method: 'GET', url: '/assets/platform.css' });
+    expect(stylesheet.statusCode).toBe(200);
+    expect(stylesheet.headers['content-type']).toContain('text/css');
+    expect(stylesheet.body).toContain('--bg: #f7f6f2');
+    expect(stylesheet.body).toContain('backdrop-filter: blur(16px)');
+    expect(stylesheet.body).toContain('@media (max-width: 700px)');
+
+    const script = await ctx.app.inject({ method: 'GET', url: '/assets/platform.js' });
+    expect(script.statusCode).toBe(200);
+    expect(script.headers['content-type']).toContain('javascript');
+    expect(script.body).toContain("localStorage.setItem('erpnext-hosting-theme'");
+    expect(script.body).toContain("|| tabs[0]");
+    expect(script.body).toContain('Passwords do not match yet.');
+    expect(script.body).toContain('reportValidity()');
   });
 
   it('returns a helpful dashboard message for mismatched creation passwords', async () => {
@@ -89,6 +100,7 @@ describe('dashboard presentation', () => {
       headers: { cookie },
       payload: createPayload('Acme Manufacturing'),
     });
+
     const instance = created.json().instance;
     await ctx.store.updateInstance(instance.id, { status: 'ready' });
     await ctx.store.completeJob((await ctx.store.findLatestJobForInstance(instance.id))!.id);
@@ -119,6 +131,49 @@ describe('dashboard presentation', () => {
     });
     expect(changed.statusCode).toBe(303);
     expect((await ctx.store.findLatestJobForInstance(instance.id))?.type).toBe('credentials');
+  });
+
+  it('explains that a workspace is temporarily unavailable during restore', async () => {
+    ctx = await makeTestApp();
+    const { cookie, userId } = await loginAs(ctx, { sub: 'restore-owner', email: 'restore@example.test' });
+    const created = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/instances',
+      headers: { cookie },
+      payload: createPayload('Restore Workspace'),
+    });
+    const instance = created.json().instance;
+    await ctx.store.updateInstance(instance.id, { status: 'ready' });
+    await ctx.store.completeJob((await ctx.store.findLatestJobForInstance(instance.id))!.id);
+    const backup = await ctx.store.createSiteBackupRecord(instance.siteName, instance.hostname, userId);
+    await ctx.store.updateSiteBackup(backup.id, {
+      status: 'completed',
+      parts: [
+        { kind: 'database', relativePath: 'backup/db.sql.gz', sizeBytes: 10 },
+        { kind: 'public-files', relativePath: 'backup/files.tar', sizeBytes: 10 },
+        { kind: 'private-files', relativePath: 'backup/private-files.tar', sizeBytes: 10 },
+        { kind: 'site-config', relativePath: 'backup/config.json', sizeBytes: 10 },
+      ],
+      completedAt: new Date(),
+    });
+
+    const restore = await ctx.app.inject({
+      method: 'POST',
+      url: `/dashboard/instances/${encodeURIComponent(instance.id)}/backups/restore`,
+      headers: { cookie },
+      payload: { backupId: backup.id, confirmSiteName: instance.hostname },
+    });
+    expect(restore.statusCode).toBe(303);
+    expect(restore.headers.location).toContain('tab=overview');
+
+    const detail = await ctx.app.inject({
+      method: 'GET',
+      url: `/dashboard/instances/${encodeURIComponent(instance.id)}`,
+      headers: { cookie },
+    });
+    expect(detail.body).toContain('Restoring workspace data');
+    expect(detail.body).toContain('ERPNext is temporarily unavailable');
+    expect(detail.body).toContain('aria-live="polite"');
   });
 
   it('shows a helpful inline-page error when changed passwords do not match', async () => {
@@ -300,6 +355,13 @@ describe('dashboard presentation', () => {
     const inProgress = await adminPage();
     expect(inProgress.statusCode).toBe(200);
     expect(inProgress.body).toContain('disabled>Retry</button>');
+    expect(inProgress.body).toContain('aria-label="Administration sections"');
+    expect(inProgress.body).toContain('data-table-filter="adminInstancesTable"');
+    expect(inProgress.body).toContain('data-table-filter="adminUsersTable"');
+    expect(inProgress.body).toContain('data-table-filter="adminSiteBackupsTable"');
+    expect(inProgress.body).toContain('data-table-filter="adminActivityTable"');
+    expect(inProgress.body).toContain('admin@example.test');
+    expect(inProgress.body).toContain('data-confirm="Stop provisioning for');
 
     const job = await ctx.store.findLatestJobForInstance(instance.id);
     if (!job) throw new Error('Expected instance provisioning job');

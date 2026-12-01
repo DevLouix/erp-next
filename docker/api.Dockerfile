@@ -20,6 +20,7 @@ COPY src ./src
 RUN pnpm run build
 
 ENV NODE_ENV=production
+ENV SERVE_STATIC=true
 EXPOSE 3000
 
 # Apply migrations before serving so a fresh database is always ready.

@@ -69,7 +69,7 @@ async function startServer(): Promise<void> {
     }),
   );
 
-  if (process.env.NODE_ENV === 'production') {
+  if (process.env.NODE_ENV === 'production' || process.env.SERVE_STATIC === 'true') {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {

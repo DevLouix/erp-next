@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { resolve4, resolve6, resolveTxt } from 'node:dns/promises';
 import type { AppConfig } from '../config.js';
 import type { Store } from '../domain/store.js';
-import type { Instance, User, Website } from '../domain/types.js';
+import type { Instance, User, Website, WebsiteDomainAlias } from '../domain/types.js';
 import { DuplicateError, NotFoundError, ValidationError } from '../domain/errors.js';
 import type { InstanceService } from '../instances/instanceService.js';
 import { normalizeCustomDomain } from '../instances/validation.js';
@@ -26,6 +26,7 @@ export interface WebsiteDns {
 
 const systemDns: WebsiteDns = { resolveTxt, resolve4, resolve6 };
 const DOMAIN_CLAIM_TTL_MS = 48 * 60 * 60 * 1000;
+const MAX_WEBSITE_DOMAIN_ALIASES = 20;
 
 export class WebsiteService {
   constructor(
@@ -406,7 +407,8 @@ export class WebsiteService {
     if (
       await this.store.findInstanceByHostname(domain) ||
       await this.store.findInstanceByCustomDomain(domain) ||
-      await this.store.findWebsiteByCustomDomain(domain)
+      await this.store.findWebsiteByCustomDomain(domain) ||
+      await this.store.findWebsiteDomainAliasByDomain(domain)
     ) {
       throw new ValidationError('This domain is already assigned to a workspace or website');
     }
@@ -436,6 +438,157 @@ export class WebsiteService {
       metadata: { domain },
     });
     return updated;
+  }
+
+  async listDomainAliases(user: User, websiteId: string): Promise<WebsiteDomainAlias[]> {
+    const { website } = await this.getFor(user, websiteId);
+    return this.store.listWebsiteDomainAliases(website.id);
+  }
+
+  async addDomainAlias(user: User, websiteId: string, input: string): Promise<WebsiteDomainAlias> {
+    const { website, instance } = await this.getFor(user, websiteId);
+    if (
+      website.siteStatus !== 'ready' ||
+      website.status !== 'published' ||
+      website.customDomainStatus !== 'active' ||
+      !website.customDomain ||
+      !website.pages.some((page) => page.slug === 'home' && page.status === 'published')
+    ) {
+      throw new ValidationError('Add an alias after the primary domain is active and the homepage is published');
+    }
+    const aliases = await this.store.listWebsiteDomainAliases(website.id);
+    if (aliases.length >= MAX_WEBSITE_DOMAIN_ALIASES) {
+      throw new ValidationError(`A website can have up to ${MAX_WEBSITE_DOMAIN_ALIASES} domain aliases`);
+    }
+    const domain = normalizeCustomDomain(input);
+    const platformDomain = this.config.PROVISIONING_BASE_DOMAIN.toLowerCase();
+    const platformHost = new URL(this.config.PUBLIC_BASE_URL).hostname.toLowerCase();
+    if (
+      domain === instance.hostname ||
+      domain === website.customDomain ||
+      domain.endsWith(`.${platformDomain}`) ||
+      domain === platformHost ||
+      domain.endsWith(`.${platformHost}`)
+    ) {
+      throw new ValidationError('Use a domain outside the platform-managed domains and different from the primary');
+    }
+    if (
+      await this.store.findInstanceByHostname(domain) ||
+      await this.store.findInstanceByCustomDomain(domain) ||
+      await this.store.findWebsiteByCustomDomain(domain) ||
+      await this.store.findWebsiteDomainAliasByDomain(domain)
+    ) {
+      throw new ValidationError('This domain is already assigned to a workspace or website');
+    }
+    try {
+      const alias = await this.store.createWebsiteDomainAlias(
+        website.id,
+        domain,
+        randomBytes(24).toString('hex'),
+        website.version,
+      );
+      await this.store.recordAudit({
+        actorUserId: user.id,
+        action: 'website.domain_alias_added',
+        targetType: 'website',
+        targetId: website.id,
+        metadata: { domain },
+      });
+      return alias;
+    } catch (err) {
+      if (err instanceof DuplicateError) {
+        throw new ValidationError('This domain is already assigned to a workspace or website');
+      }
+      throw err;
+    }
+  }
+
+  async verifyDomainAlias(user: User, websiteId: string, aliasId: string): Promise<void> {
+    const { website } = await this.getFor(user, websiteId);
+    const alias = (await this.store.listWebsiteDomainAliases(website.id))
+      .find((item) => item.id === aliasId);
+    if (!alias) throw new NotFoundError('Website domain alias not found');
+    if (!website.customDomain || website.customDomainStatus !== 'active') {
+      throw new ValidationError('The primary domain must be active before verifying an alias');
+    }
+    if (!['pending', 'failed'].includes(alias.status)) {
+      throw new ValidationError('This domain alias cannot be verified in its current state');
+    }
+    if (alias.status === 'pending' && Date.now() - alias.createdAt.getTime() >= DOMAIN_CLAIM_TTL_MS) {
+      await this.store.deleteWebsiteDomainAlias(alias.id, website.version);
+      throw new ValidationError('The verification challenge expired. Add the domain again to get a new TXT value.');
+    }
+    const txtName = `_erpnext-website-verification.${alias.domain}`;
+    let records: string[][];
+    try {
+      records = await this.dns.resolveTxt(txtName);
+    } catch (err) {
+      const code = typeof err === 'object' && err !== null && 'code' in err ? String(err.code) : '';
+      if (['ENODATA', 'ENOTFOUND', 'ENONAME', 'ESERVFAIL'].includes(code)) {
+        throw new ValidationError('The website verification TXT record is not visible yet. Check DNS and try again after propagation.');
+      }
+      throw new Error(`Website DNS verification lookup failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    const expected = `erpnext-website-verification=${alias.verificationToken}`;
+    if (!records.some((record) => record.join('') === expected)) {
+      throw new ValidationError(`The TXT record at ${txtName} does not match the verification value`);
+    }
+    await this.assertDomainRoutesToPlatform(alias.domain);
+    try {
+      await this.store.queueWebsiteDomainAliasJob(
+        website.instanceId,
+        alias.id,
+        'configuring',
+        website.version,
+        this.config.PROVISION_MAX_ATTEMPTS,
+      );
+    } catch (err) {
+      if (err instanceof DuplicateError) {
+        throw new ValidationError('Another website operation is in progress; try again when it finishes');
+      }
+      throw err;
+    }
+    await this.store.recordAudit({
+      actorUserId: user.id,
+      action: 'website.domain_alias_verified',
+      targetType: 'website',
+      targetId: website.id,
+      metadata: { domain: alias.domain },
+    });
+  }
+
+  async removeDomainAlias(user: User, websiteId: string, aliasId: string): Promise<void> {
+    const { website } = await this.getFor(user, websiteId);
+    const alias = (await this.store.listWebsiteDomainAliases(website.id))
+      .find((item) => item.id === aliasId);
+    if (!alias) throw new NotFoundError('Website domain alias not found');
+    if (alias.status === 'pending') {
+      await this.store.deleteWebsiteDomainAlias(alias.id, website.version);
+    } else if (alias.status === 'removing') {
+      throw new ValidationError('This domain alias is already being removed');
+    } else {
+      try {
+        await this.store.queueWebsiteDomainAliasJob(
+          website.instanceId,
+          alias.id,
+          'removing',
+          website.version,
+          this.config.PROVISION_MAX_ATTEMPTS,
+        );
+      } catch (err) {
+        if (err instanceof DuplicateError) {
+          throw new ValidationError('Another website operation is in progress; try again when it finishes');
+        }
+        throw err;
+      }
+    }
+    await this.store.recordAudit({
+      actorUserId: user.id,
+      action: 'website.domain_alias_remove_requested',
+      targetType: 'website',
+      targetId: website.id,
+      metadata: { domain: alias.domain },
+    });
   }
 
   async verifyCustomDomain(user: User, websiteId: string): Promise<void> {
@@ -494,6 +647,9 @@ export class WebsiteService {
   async removeCustomDomain(user: User, websiteId: string): Promise<void> {
     const { website } = await this.getFor(user, websiteId);
     if (!website.customDomain) throw new ValidationError('This website has no custom domain to remove');
+    if ((await this.store.listWebsiteDomainAliases(website.id)).length > 0) {
+      throw new ValidationError('Remove all domain aliases before removing the primary domain');
+    }
     if (website.customDomainStatus === 'pending') {
       await this.clearCustomDomain(website.id);
     } else {

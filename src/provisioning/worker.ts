@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import type { AppConfig } from '../config.js';
 import type { Store } from '../domain/store.js';
-import type { Instance, ProvisioningJob, SiteBackupPart, Website } from '../domain/types.js';
+import type { Instance, ProvisioningJob, SiteBackupPart, Website, WebsiteDomainAlias } from '../domain/types.js';
 import type { Logger } from '../lib/logger.js';
 import { consoleLogger } from '../lib/logger.js';
 import { redact } from './commands.js';
@@ -359,6 +359,14 @@ export class ProvisioningWorker {
   ): Promise<JobOutcome> {
     if (!job.lockedAt || !(await this.isJobRunning(job))) return 'skipped';
     const website = await this.deps.store.findWebsiteByInstanceId(instance.id);
+    if (!website) {
+      await this.deps.store.failJob(job.id, 'Website no longer exists');
+      return 'failed';
+    }
+    if (!['configuring', 'removing'].includes(website.customDomainStatus ?? '')) {
+      const alias = await this.deps.store.findWebsiteDomainAliasForOperation(instance.id);
+      if (alias) return this.processWebsiteDomainAliasJob(job, instance, website, alias);
+    }
     const domain = website?.customDomain;
     const isRemoval = website?.customDomainStatus === 'removing';
     const log = {
@@ -424,6 +432,76 @@ export class ProvisioningWorker {
       const recorded = await this.deps.store.recordWebsiteDomainFailure(
         job.id,
         instance.id,
+        { attempts: job.attempts, lockedAt: job.lockedAt },
+        exhausted,
+        new Date(this.now().getTime() + computeBackoffMs(job.attempts)),
+        message,
+      );
+      if (!recorded) return 'skipped';
+      return exhausted ? 'failed' : 'retry';
+    }
+  }
+
+  private async processWebsiteDomainAliasJob(
+    job: ProvisioningJob,
+    instance: Instance,
+    website: Website,
+    alias: WebsiteDomainAlias,
+  ): Promise<JobOutcome> {
+    if (!job.lockedAt || !(await this.isJobRunning(job))) return 'skipped';
+    const isRemoval = alias.status === 'removing';
+    const log = {
+      jobId: job.id,
+      instanceId: instance.id,
+      hostname: instance.hostname,
+      domain: alias.domain,
+      primaryDomain: website.customDomain,
+      attempt: job.attempts,
+    };
+    try {
+      if (!this.deps.domainIngress) {
+        throw new Error('Website custom-domain ingress is not configured');
+      }
+      if (
+        website.siteStatus !== 'ready' ||
+        !website.customDomain ||
+        website.customDomainStatus !== 'active'
+      ) {
+        throw new Error('Website alias operation is missing an active primary domain');
+      }
+      if (isRemoval) {
+        await this.deps.domainIngress.remove(alias.domain);
+      } else {
+        await this.deps.domainIngress.configureWebsiteAlias(alias.domain, website.customDomain);
+        if (!(await this.isJobRunning(job))) return 'skipped';
+      }
+      if (!(await this.isJobRunning(job))) return 'skipped';
+      const completed = await this.deps.store.completeWebsiteDomainAliasJob(
+        job.id,
+        instance.id,
+        alias.id,
+        { attempts: job.attempts, lockedAt: job.lockedAt },
+        isRemoval,
+      );
+      if (!completed) return 'skipped';
+      await this.deps.store.recordAudit({
+        actorUserId: null,
+        action: isRemoval ? 'website.domain_alias_removed' : 'website.domain_alias_configured',
+        targetType: 'website',
+        targetId: website.id,
+        metadata: { domain: alias.domain, primaryDomain: website.customDomain },
+      });
+      this.logger.info(log, isRemoval ? 'website domain alias removed' : 'website domain alias configured');
+      return 'ready';
+    } catch (err) {
+      if (!(await this.isJobRunning(job))) return 'skipped';
+      const message = this.sanitizeError(err);
+      const exhausted = job.attempts >= job.maxAttempts;
+      this.logger.error({ ...log, error: message }, 'website domain alias operation failed');
+      const recorded = await this.deps.store.recordWebsiteDomainAliasFailure(
+        job.id,
+        instance.id,
+        alias.id,
         { attempts: job.attempts, lockedAt: job.lockedAt },
         exhausted,
         new Date(this.now().getTime() + computeBackoffMs(job.attempts)),
@@ -861,6 +939,10 @@ export class ProvisioningWorker {
       }
       const website = await this.deps.store.findWebsiteByInstanceId(instance.id);
       if (website) {
+        const aliases = await this.deps.store.listWebsiteDomainAliases(website.id);
+        for (const alias of aliases) {
+          await this.deps.domainIngress?.remove(alias.domain);
+        }
         if (website.customDomain) {
           await this.deps.domainIngress?.remove(website.customDomain);
           await this.deps.bench.removeDomain(website.siteName, website.customDomain);

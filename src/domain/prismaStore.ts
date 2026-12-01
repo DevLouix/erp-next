@@ -25,6 +25,7 @@ import type {
   User,
   UserRole,
   Website,
+  WebsiteDomainAlias,
   WebsitePatch,
 } from './types.js';
 import { websiteSchema } from '../websites/types.js';
@@ -111,6 +112,19 @@ function toWebsite(row: {
     ...row,
     pages: row.pages,
   });
+}
+
+function toWebsiteDomainAlias(row: {
+  id: string;
+  websiteId: string;
+  domain: string;
+  verificationToken: string;
+  status: string;
+  createdAt: Date;
+  verifiedAt: Date | null;
+  error: string | null;
+}): WebsiteDomainAlias {
+  return { ...row, status: row.status as WebsiteDomainAlias['status'] };
 }
 
 function toJob(row: {
@@ -696,6 +710,246 @@ export class PrismaStore implements Store {
     return row ? toWebsite(row) : null;
   }
 
+  async listWebsiteDomainAliases(websiteId: string): Promise<WebsiteDomainAlias[]> {
+    const rows = await this.prisma.websiteDomainAlias.findMany({
+      where: { websiteId },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    });
+    return rows.map(toWebsiteDomainAlias);
+  }
+
+  async findWebsiteDomainAliasByDomain(domain: string): Promise<WebsiteDomainAlias | null> {
+    const row = await this.prisma.websiteDomainAlias.findUnique({ where: { domain } });
+    return row ? toWebsiteDomainAlias(row) : null;
+  }
+
+  async findWebsiteDomainAliasForOperation(instanceId: string): Promise<WebsiteDomainAlias | null> {
+    const row = await this.prisma.websiteDomainAlias.findFirst({
+      where: {
+        website: { instanceId },
+        status: { in: ['configuring', 'removing'] },
+      },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    });
+    return row ? toWebsiteDomainAlias(row) : null;
+  }
+
+  async createWebsiteDomainAlias(
+    websiteId: string,
+    domain: string,
+    verificationToken: string,
+    expectedVersion: number,
+  ): Promise<WebsiteDomainAlias> {
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const website = await tx.website.findUnique({ where: { id: websiteId } });
+        if (!website) throw new ValidationError('Website not found');
+        if (website.version !== expectedVersion) {
+          throw new ValidationError('This website changed in another session. Reload and try again.');
+        }
+        const pages = websiteSchema.shape.pages.parse(website.pages);
+        const aliasCount = await tx.websiteDomainAlias.count({ where: { websiteId } });
+        if (
+          website.status !== 'published' ||
+          !website.customDomain ||
+          !pages.some((page) => page.slug === 'home' && page.status === 'published')
+        ) {
+          throw new ValidationError('A website domain alias requires a primary domain and a published homepage');
+        }
+        if (aliasCount >= 20) throw new ValidationError('A website can have up to 20 domain aliases');
+        const [instanceHost, instanceDomain, websitePrimary, otherAlias] = await Promise.all([
+          tx.instance.findUnique({ where: { hostname: domain }, select: { id: true } }),
+          tx.instance.findUnique({ where: { customDomain: domain }, select: { id: true } }),
+          tx.website.findUnique({ where: { customDomain: domain }, select: { id: true } }),
+          tx.websiteDomainAlias.findUnique({ where: { domain }, select: { id: true } }),
+        ]);
+        if (website.customDomain === domain || instanceHost || instanceDomain || websitePrimary || otherAlias) {
+          throw new DuplicateError('custom_domain', domain);
+        }
+        const changed = await tx.website.updateMany({
+          where: { id: websiteId, version: expectedVersion },
+          data: { version: { increment: 1 } },
+        });
+        if (!changed.count) {
+          throw new ValidationError('This website changed in another session. Reload and try again.');
+        }
+        return toWebsiteDomainAlias(await tx.websiteDomainAlias.create({
+          data: { websiteId, domain, verificationToken },
+        }));
+      });
+    } catch (err) {
+      if (err instanceof ValidationError || err instanceof DuplicateError) throw err;
+      if (isUniqueViolation(err)) throw new DuplicateError('custom_domain', domain);
+      throw err;
+    }
+  }
+
+  async deleteWebsiteDomainAlias(id: string, expectedVersion: number): Promise<void> {
+    await this.prisma.$transaction(async (tx) => {
+      const alias = await tx.websiteDomainAlias.findUnique({ where: { id } });
+      if (!alias) throw new ValidationError('Website domain not found');
+      const changed = await tx.website.updateMany({
+        where: { id: alias.websiteId, version: expectedVersion },
+        data: { version: { increment: 1 } },
+      });
+      if (!changed.count) {
+        throw new ValidationError('This website changed in another session. Reload and try again.');
+      }
+      await tx.websiteDomainAlias.delete({ where: { id } });
+    });
+  }
+
+  async queueWebsiteDomainAliasJob(
+    instanceId: string,
+    aliasId: string,
+    status: 'configuring' | 'removing',
+    expectedVersion: number,
+    maxAttempts: number,
+  ): Promise<ProvisioningJob> {
+    return this.prisma.$transaction(async (tx) => {
+      const instance = await tx.instance.findUnique({ where: { id: instanceId } });
+      const website = await tx.website.findUnique({ where: { instanceId } });
+      const alias = await tx.websiteDomainAlias.findUnique({ where: { id: aliasId } });
+      const pages = website ? websiteSchema.shape.pages.parse(website.pages) : [];
+      if (
+        !instance ||
+        instance.status !== 'ready' ||
+        !website ||
+        website.siteStatus !== 'ready' ||
+        website.status !== 'published' ||
+        !website.customDomain ||
+        website.customDomainStatus !== 'active' ||
+        !pages.some((page) => page.slug === 'home' && page.status === 'published') ||
+        !alias ||
+        alias.websiteId !== website.id
+      ) {
+        throw new ValidationError('A website domain alias requires an active primary domain and a published homepage');
+      }
+      if (website.version !== expectedVersion) {
+        throw new ValidationError('This website changed in another session. Reload and try again.');
+      }
+      const active = await tx.provisioningJob.findFirst({
+        where: { instanceId, status: { in: ['queued', 'running'] } },
+      });
+      if (active) throw new DuplicateError('active_job_for_instance', instanceId);
+      const latest = await tx.provisioningJob.findFirst({
+        where: { instanceId },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      });
+      const job = latest
+        ? await tx.provisioningJob.update({
+            where: { id: latest.id },
+            data: {
+              type: 'website-domain',
+              status: 'queued',
+              attempts: 0,
+              maxAttempts,
+              nextRunAt: new Date(),
+              lockedAt: null,
+              cleanupBeforeRun: false,
+              lastError: null,
+              siteBackupId: null,
+              rollbackSiteBackupId: null,
+            },
+          })
+        : await tx.provisioningJob.create({
+            data: { instanceId, type: 'website-domain', maxAttempts },
+          });
+      await tx.websiteDomainAlias.update({
+        where: { id: aliasId },
+        data: { status, error: null },
+      });
+      await tx.website.update({
+        where: { id: website.id },
+        data: { version: { increment: 1 } },
+      });
+      return toJob(job);
+    });
+  }
+
+  async completeWebsiteDomainAliasJob(
+    jobId: string,
+    instanceId: string,
+    aliasId: string,
+    claim: { attempts: number; lockedAt: Date },
+    removing: boolean,
+  ): Promise<boolean> {
+    return this.prisma.$transaction(async (tx) => {
+      const alias = await tx.websiteDomainAlias.findUnique({ where: { id: aliasId } });
+      const website = alias ? await tx.website.findUnique({ where: { id: alias.websiteId } }) : null;
+      if (!alias || !website || website.instanceId !== instanceId) return false;
+      const completed = await tx.provisioningJob.updateMany({
+        where: {
+          id: jobId,
+          instanceId,
+          type: 'website-domain',
+          status: 'running',
+          attempts: claim.attempts,
+          lockedAt: claim.lockedAt,
+        },
+        data: { status: 'succeeded', lockedAt: null, lastError: null },
+      });
+      if (!completed.count) return false;
+      if (removing) {
+        await tx.websiteDomainAlias.delete({ where: { id: aliasId } });
+      } else {
+        await tx.websiteDomainAlias.update({
+          where: { id: aliasId },
+          data: { status: 'active', verifiedAt: alias.verifiedAt ?? new Date(), error: null },
+        });
+      }
+      await tx.website.update({
+        where: { id: website.id },
+        data: { version: { increment: 1 } },
+      });
+      return true;
+    });
+  }
+
+  async recordWebsiteDomainAliasFailure(
+    jobId: string,
+    instanceId: string,
+    aliasId: string,
+    claim: { attempts: number; lockedAt: Date },
+    exhausted: boolean,
+    nextRunAt: Date,
+    error: string,
+  ): Promise<boolean> {
+    return this.prisma.$transaction(async (tx) => {
+      const alias = await tx.websiteDomainAlias.findUnique({ where: { id: aliasId } });
+      const website = alias ? await tx.website.findUnique({ where: { id: alias.websiteId } }) : null;
+      if (!alias || !website || website.instanceId !== instanceId) return false;
+      const failed = await tx.provisioningJob.updateMany({
+        where: {
+          id: jobId,
+          instanceId,
+          type: 'website-domain',
+          status: 'running',
+          attempts: claim.attempts,
+          lockedAt: claim.lockedAt,
+        },
+        data: {
+          status: exhausted ? 'failed' : 'queued',
+          lockedAt: null,
+          nextRunAt: exhausted ? undefined : nextRunAt,
+          lastError: error,
+        },
+      });
+      if (!failed.count) return false;
+      if (exhausted) {
+        await tx.websiteDomainAlias.update({
+          where: { id: aliasId },
+          data: { status: 'failed', error },
+        });
+        await tx.website.update({
+          where: { id: website.id },
+          data: { version: { increment: 1 } },
+        });
+      }
+      return true;
+    });
+  }
+
   async listWebsites(): Promise<Website[]> {
     const rows = await this.prisma.website.findMany({ orderBy: { createdAt: 'desc' } });
     return rows.map(toWebsite);
@@ -706,6 +960,13 @@ export class PrismaStore implements Store {
     patch: WebsitePatch,
     expectedVersion?: number,
   ): Promise<Website> {
+    if (patch.customDomain) {
+      const alias = await this.prisma.websiteDomainAlias.findUnique({
+        where: { domain: patch.customDomain },
+        select: { id: true },
+      });
+      if (alias) throw new DuplicateError('custom_domain', patch.customDomain);
+    }
     const data: Prisma.WebsiteUpdateInput = {
       ...patch,
       ...(patch.pages ? { pages: patch.pages as Prisma.InputJsonValue } : {}),

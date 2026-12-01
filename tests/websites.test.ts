@@ -244,6 +244,87 @@ describe('dedicated Frappe website lifecycle', () => {
     expect((await store.findWebsiteByInstanceId(instance.id))?.customDomain).toBeNull();
   });
 
+  it('verifies multiple website domains and permanently redirects aliases to the primary', async () => {
+    const instance = await seedReadyInstance();
+    const dns: WebsiteDns = {
+      resolveTxt: async (recordName) => {
+        const website = await store.findWebsiteByInstanceId(instance.id);
+        const domain = recordName.replace('_erpnext-website-verification.', '');
+        const alias = website
+          ? (await store.listWebsiteDomainAliases(website.id)).find((item) => item.domain === domain)
+          : null;
+        const token = domain === website?.customDomain
+          ? website.customDomainVerificationToken
+          : alias?.verificationToken;
+        return token ? [[`erpnext-website-verification=${token}`]] : [];
+      },
+      resolve4: async () => ['203.0.113.10'],
+      resolve6: async () => [],
+    };
+    const { website: initial, worker, bench, ingress, health } = await provisionWebsite(instance, dns);
+    const homepage = initial.pages.find((page) => page.slug === 'home')!;
+    await websites.publishPage(owner, initial.id, homepage.id, initial.version);
+    await worker.processJob((await store.claimNextJob(new Date()))!);
+
+    let website = (await store.findWebsiteByInstanceId(instance.id))!;
+    await websites.addCustomDomain(owner, website.id, 'www.acme.com');
+    await websites.verifyCustomDomain(owner, website.id);
+    await worker.processJob((await store.claimNextJob(new Date()))!);
+
+    website = (await store.findWebsiteByInstanceId(instance.id))!;
+    const alias = await websites.addDomainAlias(owner, website.id, 'acme.com');
+    expect(alias.status).toBe('pending');
+    await websites.verifyDomainAlias(owner, website.id, alias.id);
+    expect((await store.findWebsiteDomainAliasByDomain('acme.com'))?.status).toBe('configuring');
+    await worker.processJob((await store.claimNextJob(new Date()))!);
+
+    expect(ingress.calls).toContainEqual({ op: 'alias', domain: 'acme.com', target: 'www.acme.com' });
+    expect(health.hosts).not.toContain('acme.com');
+    expect(health.websitePages).not.toContainEqual({ hostname: 'acme.com', slug: 'home' });
+    expect(bench.calls.filter((call) => call.op === 'add-domain')).toHaveLength(1);
+    await expect(websites.removeCustomDomain(owner, website.id))
+      .rejects.toThrow('Remove all domain aliases');
+
+    website = (await store.findWebsiteByInstanceId(instance.id))!;
+    await websites.removeDomainAlias(owner, website.id, alias.id);
+    await worker.processJob((await store.claimNextJob(new Date()))!);
+    expect(await store.findWebsiteDomainAliasByDomain('acme.com')).toBeNull();
+    expect(ingress.calls).toContainEqual({ op: 'remove', domain: 'acme.com' });
+
+    website = (await store.findWebsiteByInstanceId(instance.id))!;
+    await websites.removeCustomDomain(owner, website.id);
+    await worker.processJob((await store.claimNextJob(new Date()))!);
+    expect((await store.findWebsiteByInstanceId(instance.id))?.customDomain).toBeNull();
+  });
+
+  it('removes alias ingress routes when deleting the linked ERP workspace', async () => {
+    const instance = await seedReadyInstance();
+    const { website } = await provisionWebsite(instance);
+    const pages = website.pages.map((page) => page.slug === 'home'
+      ? { ...page, status: 'published' as const, publishedBlocks: page.draftBlocks, publishedAt: new Date() }
+      : page);
+    const publishedWebsite = await store.updateWebsite(website.id, {
+      pages,
+      status: 'published',
+      customDomain: 'www.acme.com',
+      customDomainStatus: 'active',
+    });
+    await store.createWebsiteDomainAlias(
+      publishedWebsite.id,
+      'acme.com',
+      'alias-verification-token',
+      publishedWebsite.version,
+    );
+
+    const { worker, ingress } = makeWorker();
+    await store.queueInstanceDeletion(instance.id, config.PROVISION_MAX_ATTEMPTS);
+    await expect(worker.processJob((await store.claimNextJob(new Date()))!)).resolves.toBe('deleted');
+
+    expect(ingress.calls).toContainEqual({ op: 'remove', domain: 'acme.com' });
+    expect(ingress.calls).toContainEqual({ op: 'remove', domain: 'www.acme.com' });
+    expect(await store.findWebsiteDomainAliasByDomain('acme.com')).toBeNull();
+  });
+
   it('rejects cross-tenant access and stale edits', async () => {
     const instance = await seedReadyInstance();
     const { website } = await provisionWebsite(instance);

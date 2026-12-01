@@ -194,6 +194,12 @@ export class InstanceService {
       if (!expiredClaim) throw new ValidationError('This domain is already assigned to a workspace');
       await this.clearCustomDomain(domainOwner.id);
     }
+    if (
+      await this.store.findWebsiteByCustomDomain(domain) ||
+      await this.store.findWebsiteDomainAliasByDomain(domain)
+    ) {
+      throw new ValidationError('This domain is already assigned to a website');
+    }
 
     const token = randomBytes(24).toString('hex');
     let updated: Instance;

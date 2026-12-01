@@ -100,6 +100,17 @@ export interface Website {
   updatedAt: Date;
 }
 
+export interface WebsiteDomainAlias {
+  id: string;
+  websiteId: string;
+  domain: string;
+  verificationToken: string;
+  status: WebsiteDomainStatus;
+  createdAt: Date;
+  verifiedAt: Date | null;
+  error: string | null;
+}
+
 export type WebsitePatch = Partial<
   Pick<
     Website,
@@ -245,7 +256,7 @@ export interface EncryptedSiteBackupCredentials {
 
 // ── Backups ────────────────────────────────────────────────────────────────
 
-export const BACKUP_SCHEMA_VERSION = 5;
+export const BACKUP_SCHEMA_VERSION = 6;
 
 export interface SnapshotUser {
   id: string;
@@ -291,6 +302,7 @@ export interface SnapshotWebsite {
   status: WebsiteStatus;
   pages: WebsitePage[];
   customDomain: string | null;
+  domainAliases: string[];
 }
 
 /**

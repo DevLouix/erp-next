@@ -71,6 +71,7 @@ const snapshotWebsiteSchema = z.object({
   status: z.enum(['draft', 'published']),
   pages: z.array(websitePageSchema).min(1).max(40),
   customDomain: z.string().nullable(),
+  domainAliases: z.array(z.string().trim().min(1).max(253)).max(20).default([]),
 });
 
 export const platformSnapshotSchema = z.object({
@@ -152,10 +153,11 @@ export class BackupService {
       lastError: j.lastError,
     }));
     const instanceSiteNames = new Map(instances.map((instance) => [instance.id, instance.siteName]));
-    const snapshotWebsites: SnapshotWebsite[] = websites.flatMap((website) => {
+    const snapshotWebsites = (await Promise.all(websites.map(async (website) => {
       const instanceSiteName = instanceSiteNames.get(website.instanceId);
-      if (!instanceSiteName) return [];
-      return [{
+      if (!instanceSiteName) return null;
+      const aliases = await this.store.listWebsiteDomainAliases(website.id);
+      return {
         instanceSiteName,
         templateId: website.templateId,
         title: website.title,
@@ -165,8 +167,9 @@ export class BackupService {
         status: website.status,
         pages: website.pages,
         customDomain: website.customDomain,
-      }];
-    });
+        domainAliases: aliases.map((alias) => alias.domain),
+      };
+    }))).filter((website): website is SnapshotWebsite => website !== null);
 
     return {
       app: 'erp-next-platform',
@@ -463,6 +466,16 @@ export class BackupService {
               }
             : {}),
         });
+        if (restoredDomain && snapshotWebsite.domainAliases.length > 0) {
+          await this.restoreWebsiteDomainAliases(
+            created.id,
+            snapshotWebsite.domainAliases,
+            restoredDomain,
+            instance.hostname,
+            snapshotWebsite.instanceSiteName,
+            summary.skipped,
+          );
+        }
         continue;
       }
 
@@ -477,16 +490,30 @@ export class BackupService {
         status: snapshotWebsite.status,
         pages: snapshotWebsite.pages,
       });
-      if (updated.siteStatus === 'ready') {
+      const aliasPrimary = restoredDomain ??
+        (existing.customDomain === snapshotWebsite.customDomain ? existing.customDomain : null);
+      if (aliasPrimary && snapshotWebsite.domainAliases.length > 0) {
+        await this.restoreWebsiteDomainAliases(
+          updated.id,
+          snapshotWebsite.domainAliases,
+          aliasPrimary,
+          instance?.hostname ?? naming.hostname,
+          snapshotWebsite.instanceSiteName,
+          summary.skipped,
+        );
+      }
+      const currentWebsite = await this.store.findWebsiteById(updated.id);
+      if (!currentWebsite) throw new Error(`Website not found after import: ${updated.id}`);
+      if (currentWebsite.siteStatus === 'ready') {
         await this.store.queueWebsitePublishJob(
-          updated.instanceId,
-          { pages: updated.pages, status: updated.status },
-          updated.version,
+          currentWebsite.instanceId,
+          { pages: currentWebsite.pages, status: currentWebsite.status },
+          currentWebsite.version,
           this.config.PROVISION_MAX_ATTEMPTS,
         );
-      } else if (updated.siteStatus === 'failed') {
+      } else if (currentWebsite.siteStatus === 'failed') {
         await this.store.queueWebsiteProvisioningJob(
-          updated.instanceId,
+          currentWebsite.instanceId,
           this.config.PROVISION_MAX_ATTEMPTS,
         );
       }
@@ -528,6 +555,52 @@ export class BackupService {
     return { siteName: hostname, hostname };
   }
 
+  private async restoreWebsiteDomainAliases(
+    websiteId: string,
+    aliases: string[],
+    primaryDomain: string,
+    websiteHostname: string,
+    sourceSiteName: string,
+    skipped: ImportSummary['skipped'],
+  ): Promise<void> {
+    for (const input of aliases) {
+      const result = await this.resolveWebsiteCustomDomain(input, websiteHostname);
+      if (result.reason || !result.domain) {
+        skipped.push({
+          siteName: sourceSiteName,
+          reason: `Website domain alias was not restored: ${result.reason ?? 'invalid hostname'}`,
+        });
+        continue;
+      }
+      if (result.domain === primaryDomain) {
+        skipped.push({
+          siteName: sourceSiteName,
+          reason: 'Website domain alias was not restored because it matches the primary domain',
+        });
+        continue;
+      }
+      const website = await this.store.findWebsiteById(websiteId);
+      if (!website) throw new Error(`Website not found during domain restore: ${websiteId}`);
+      try {
+        await this.store.createWebsiteDomainAlias(
+          websiteId,
+          result.domain,
+          randomBytes(24).toString('hex'),
+          website.version,
+        );
+      } catch (err) {
+        if (err instanceof DuplicateError) {
+          skipped.push({
+            siteName: sourceSiteName,
+            reason: `Website domain alias was not restored: ${result.domain} is already assigned on the target deployment`,
+          });
+          continue;
+        }
+        throw err;
+      }
+    }
+  }
+
   private async resolveWebsiteCustomDomain(
     input: string,
     websiteHostname: string,
@@ -552,7 +625,8 @@ export class BackupService {
     if (
       await this.store.findInstanceByHostname(domain) ||
       await this.store.findInstanceByCustomDomain(domain) ||
-      await this.store.findWebsiteByCustomDomain(domain)
+      await this.store.findWebsiteByCustomDomain(domain) ||
+      await this.store.findWebsiteDomainAliasByDomain(domain)
     ) {
       return { domain: null, reason: 'the hostname is already assigned on the target deployment' };
     }

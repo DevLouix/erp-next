@@ -55,6 +55,7 @@
             ctaLabel: value('ctaLabel'),
             ctaHref: value('ctaHref'),
             imageUrl: value('imageUrl'),
+            imageAlt: value('imageAlt'),
             items,
           };
         });
@@ -119,6 +120,11 @@
         await request(button.dataset.url, 'POST', {});
       } else if (action === 'remove-domain' || action === 'retry-provision') {
         await request(button.dataset.url, 'POST', {});
+      } else if (action === 'verify-alias') {
+        await request(button.dataset.url, 'POST', {});
+      } else if (action === 'remove-alias') {
+        if (!window.confirm('Remove this redirect alias? Visitors will no longer reach your website through it.')) return;
+        await request(button.dataset.url, 'DELETE', {});
       }
     } catch (error) {
       message(error instanceof Error ? error.message : 'The request could not be completed.', true);

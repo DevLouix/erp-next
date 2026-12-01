@@ -49,6 +49,20 @@ describe('Traefik file ingress', () => {
     expect(await readdir(directories[0]!)).toEqual(['dokploy-existing.yml']);
   });
 
+  it('redirects a website alias to its canonical primary while preserving the URL path', async () => {
+    const ingress = await makeIngress();
+    await ingress.configureWebsiteAlias('acme.com', 'www.acme.com');
+    const files = await readdir(directories[0]!);
+    const contents = await readFile(join(directories[0]!, files[0]!), 'utf8');
+
+    expect(contents).toContain('Host(`acme.com`)');
+    expect(contents).toContain('redirectRegex:');
+    expect(contents).toContain('^https?://acme\\\\.com(.*)$');
+    expect(contents).toContain('https://www.acme.com$1');
+    expect(contents).toContain('certResolver: letsencrypt');
+    await expect(ingress.configureWebsiteAlias('www.acme.com', 'www.acme.com')).rejects.toThrow('cannot redirect to itself');
+  });
+
   it('rejects non-normalized hostnames and unsafe ingress configuration', async () => {
     const ingress = await makeIngress();
     await expect(ingress.configure('https://erp.acme.com')).rejects.toThrow();

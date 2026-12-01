@@ -212,13 +212,18 @@ export class FakeHealth implements HealthWaiter {
 }
 
 export class FakeDomainIngress implements DomainIngress {
-  calls: Array<{ op: 'configure' | 'remove'; domain: string }> = [];
+  calls: Array<{ op: 'configure' | 'alias' | 'remove'; domain: string; target?: string }> = [];
   surfaces: Array<'erp' | 'website'> = [];
   failOn: Set<'configure' | 'remove'> = new Set();
 
   async configure(domain: string, surface: 'erp' | 'website' = 'erp'): Promise<void> {
     this.calls.push({ op: 'configure', domain });
     this.surfaces.push(surface);
+    if (this.failOn.has('configure')) throw new Error('Traefik route configure failed');
+  }
+
+  async configureWebsiteAlias(domain: string, primaryDomain: string): Promise<void> {
+    this.calls.push({ op: 'alias', domain, target: primaryDomain });
     if (this.failOn.has('configure')) throw new Error('Traefik route configure failed');
   }
 

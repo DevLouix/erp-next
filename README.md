@@ -172,9 +172,17 @@ via its `test` profile.
 From a ready ERP workspace, open **Website** to create a public site from a
 starter template. The owner can edit pages and reusable content sections, preview
 drafts, publish or unpublish pages, update branding, and connect a separate
-website domain after DNS verification. Website domains route to the Frappe
-frontend and do not replace the ERP workspace hostname. Deleting the ERP
-workspace also removes its linked website site and website-domain route.
+website domain after DNS verification. A website supports one primary domain and
+up to 20 independently verified aliases; aliases permanently redirect to the
+primary domain while preserving the requested path. Website domains route to the
+Frappe frontend and do not replace the ERP workspace hostname. Deleting the ERP
+workspace also removes its linked website site and website-domain routes.
+
+Add the primary domain first, then add aliases from the website's domain panel.
+Each hostname needs the displayed TXT verification record and must resolve to
+the website ingress (typically with a CNAME; use your DNS provider's ALIAS/ANAME
+record for an apex hostname). The primary domain cannot be detached while
+aliases remain; remove aliases first.
 
 Website page definitions and publishing state are stored in the platform
 PostgreSQL database; the generated HTML is written to the linked Frappe site's

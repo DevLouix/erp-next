@@ -14,7 +14,7 @@ import {
 } from '../../websites/types.js';
 import { getAuth, requireAuth, requirePageAuth } from '../../auth/middleware.js';
 import { NotFoundError } from '../../domain/errors.js';
-import type { Website, User } from '../../domain/types.js';
+import type { Website, WebsiteDomainAlias, User } from '../../domain/types.js';
 
 const expectedVersionSchema = z.object({ expectedVersion: z.number().int().min(1) });
 const createPageBody = expectedVersionSchema.extend({
@@ -77,6 +77,7 @@ function blockEditor(website: Website, page: WebsitePage, busy: boolean): string
         <label>Button link<input name="ctaHref" maxlength="2048" value="${escapeHtml(block.ctaHref)}" placeholder="/contact or https://…"></label>
       </div>
       <label>Image URL (HTTPS)<input name="imageUrl" type="url" maxlength="2048" value="${escapeHtml(block.imageUrl)}" placeholder="https://…"></label>
+      <label>Image description<input name="imageAlt" maxlength="240" value="${escapeHtml(block.imageAlt)}" placeholder="Describe the image for visitors using assistive technology"></label>
       <div data-website-items>${items}</div>
       <button class="action secondary" type="button" data-website-item-add ${busy ? 'disabled' : ''}>Add content item</button>
     </fieldset>`;
@@ -101,12 +102,14 @@ function websiteLayout(title: string, body: string, user: User): string {
 
 function builderPage(
   website: Website,
+  domainAliases: WebsiteDomainAlias[],
   selectedPage: WebsitePage | null,
   user: User,
   message = '',
 ): string {
   const busy = website.siteStatus === 'queued' || website.siteStatus === 'provisioning' ||
-    website.siteStatus === 'publishing';
+    website.siteStatus === 'publishing' || ['configuring', 'removing'].includes(website.customDomainStatus ?? '') ||
+    domainAliases.some((alias) => ['configuring', 'removing'].includes(alias.status));
   const statusText: Record<Website['siteStatus'], string> = {
     queued: 'Waiting for website provisioning',
     provisioning: 'Creating a separate Frappe website site',
@@ -183,24 +186,49 @@ function builderPage(
         </div>
       </section>`
     : '';
-  const domain = `<section class="card">
-    <h2>Website domain</h2>
-    <p class="muted">This domain serves the public website only. Your ERPNext workspace keeps its own address.</p>
-    ${website.customDomain
-      ? `<div class="domain-status"><strong>${escapeHtml(website.customDomain)}</strong><span class="badge ${website.customDomainStatus === 'active' ? 'ready' : website.customDomainStatus === 'failed' ? 'failed' : 'pending'}">${escapeHtml(website.customDomainStatus ?? 'pending')}</span></div>
+  const primaryDomain = website.customDomain
+    ? `<article class="domain-primary">
+        <div class="domain-status"><div><span class="eyebrow">Primary domain</span><strong>${escapeHtml(website.customDomain)}</strong></div><span class="badge ${website.customDomainStatus === 'active' ? 'ready' : website.customDomainStatus === 'failed' ? 'failed' : 'pending'}">${escapeHtml(website.customDomainStatus ?? 'pending')}</span></div>
         ${website.customDomainError ? `<p class="err-text">${escapeHtml(website.customDomainError)}</p>` : ''}
-        ${website.customDomainStatus === 'pending' && website.customDomainVerificationToken
+        ${['pending', 'failed'].includes(website.customDomainStatus ?? '') && website.customDomainVerificationToken
           ? `<dl class="dns-instructions"><dt>TXT record name</dt><dd><code>_erpnext-website-verification.${escapeHtml(website.customDomain)}</code></dd><dt>TXT record value</dt><dd><code>erpnext-website-verification=${escapeHtml(website.customDomainVerificationToken)}</code></dd><dt>Website CNAME target</dt><dd><code>${escapeHtml(website.hostname)}</code></dd></dl>
-            <button class="action" type="button" data-website-action="verify-domain" data-url="/api/websites/${encodeURIComponent(website.id)}/domains/verify">Verify DNS and connect</button>`
+            <button class="action" type="button" data-website-action="verify-domain" data-url="/api/websites/${encodeURIComponent(website.id)}/domains/verify" ${busy ? 'disabled' : ''}>${website.customDomainStatus === 'failed' ? 'Retry domain verification' : 'Verify DNS and connect'}</button>`
           : ''}
         ${website.customDomainStatus !== 'removing'
-          ? `<button class="action danger" type="button" data-website-action="remove-domain" data-url="/api/websites/${encodeURIComponent(website.id)}/domains">Remove domain</button>`
-          : '<p class="muted" role="status">Removing domain routing…</p>'}`
-      : `<form data-website-domain-form action="/api/websites/${encodeURIComponent(website.id)}/domains" class="row">
-          <label>Connect a domain<input name="domain" maxlength="253" placeholder="www.example.com" required ${website.siteStatus !== 'ready' || !website.pages.some((page) => page.slug === 'home' && page.status === 'published') ? 'disabled' : ''}></label>
-          <button class="action secondary" type="submit" ${website.siteStatus !== 'ready' || !website.pages.some((page) => page.slug === 'home' && page.status === 'published') ? 'disabled' : ''}>Add domain</button>
-        </form>
-        ${website.siteStatus !== 'ready' ? '<p class="muted">Domain setup becomes available when the website site is ready and its homepage is published.</p>' : ''}`}
+          ? `<button class="action danger" type="button" data-website-action="remove-domain" data-url="/api/websites/${encodeURIComponent(website.id)}/domains" ${domainAliases.length > 0 || busy ? 'disabled' : ''}>Remove primary domain</button>`
+          : '<p class="muted" role="status">Removing domain routing…</p>'}
+        ${domainAliases.length > 0 ? '<p class="muted">Remove all aliases before removing the primary domain.</p>' : ''}
+      </article>`
+    : '';
+  const aliasList = domainAliases.length
+    ? `<div class="domain-alias-list">
+        ${domainAliases.map((alias) => `<article class="domain-alias">
+          <div class="domain-status"><div><span class="eyebrow">Redirect alias</span><strong>${escapeHtml(alias.domain)}</strong></div><span class="badge ${alias.status === 'active' ? 'ready' : alias.status === 'failed' ? 'failed' : 'pending'}">${escapeHtml(alias.status)}</span></div>
+          <p class="muted">Redirects visitors to <strong>${escapeHtml(website.customDomain ?? '')}</strong>.</p>
+          ${alias.error ? `<p class="err-text">${escapeHtml(alias.error)}</p>` : ''}
+          ${['pending', 'failed'].includes(alias.status) ? `<dl class="dns-instructions"><dt>TXT record name</dt><dd><code>_erpnext-website-verification.${escapeHtml(alias.domain)}</code></dd><dt>TXT record value</dt><dd><code>erpnext-website-verification=${escapeHtml(alias.verificationToken)}</code></dd><dt>Website CNAME target</dt><dd><code>${escapeHtml(website.hostname)}</code></dd></dl>
+            <button class="action secondary" type="button" data-website-action="verify-alias" data-url="/api/websites/${encodeURIComponent(website.id)}/domains/${encodeURIComponent(alias.id)}/verify" ${busy ? 'disabled' : ''}>${alias.status === 'failed' ? 'Retry verification' : 'Verify alias DNS'}</button>` : ''}
+          ${alias.status !== 'removing'
+            ? `<button class="action danger" type="button" data-website-action="remove-alias" data-url="/api/websites/${encodeURIComponent(website.id)}/domains/${encodeURIComponent(alias.id)}" ${busy ? 'disabled' : ''}>Remove alias</button>`
+            : '<p class="muted" role="status">Removing alias routing…</p>'}
+        </article>`).join('')}
+      </div>`
+    : '';
+  const addDomainForm = website.customDomain
+    ? website.customDomainStatus === 'active'
+      ? `<form data-website-domain-form action="/api/websites/${encodeURIComponent(website.id)}/domains" class="row domain-alias-form">
+          <label>Add a redirect alias<input name="domain" maxlength="253" placeholder="www.example.com" required ${busy || domainAliases.length >= 20 ? 'disabled' : ''}></label>
+          <button class="action secondary" type="submit" ${busy || domainAliases.length >= 20 ? 'disabled' : ''}>Add alias</button>
+        </form>`
+      : ''
+    : `<form data-website-domain-form action="/api/websites/${encodeURIComponent(website.id)}/domains" class="row">
+        <label>Connect a domain<input name="domain" maxlength="253" placeholder="www.example.com" required ${website.siteStatus !== 'ready' || !website.pages.some((page) => page.slug === 'home' && page.status === 'published') ? 'disabled' : ''}></label>
+        <button class="action secondary" type="submit" ${website.siteStatus !== 'ready' || !website.pages.some((page) => page.slug === 'home' && page.status === 'published') ? 'disabled' : ''}>Add domain</button>
+      </form>
+      ${website.siteStatus !== 'ready' ? '<p class="muted">Domain setup becomes available when the website site is ready and its homepage is published.</p>' : ''}`;
+  const domain = `<section class="card">
+    <div class="workspace-section-heading"><div><h2>Website domains</h2><p class="muted">One primary domain and verified aliases that redirect to it. Your ERPNext workspace keeps its own address.</p></div></div>
+    ${primaryDomain}${aliasList}${addDomainForm}
   </section>`;
   const refresh = busy ? '<meta http-equiv="refresh" content="5">' : '';
   const body = `<div data-website-message class="card error" role="alert" ${message ? '' : 'hidden'}>${escapeHtml(message)}</div>
@@ -336,6 +364,20 @@ export function registerWebsiteRoutes(
     const { user } = getAuth(request);
     const { id } = websiteIdParams.parse(request.params);
     const body = websiteDomainBody.parse(request.body ?? {});
+    const { website: currentWebsite } = await websiteService.getFor(user, id);
+    if (currentWebsite.customDomain) {
+      const domainAlias = await websiteService.addDomainAlias(user, id, body.domain);
+      reply.code(201).send({
+        domainAlias,
+        dnsVerification: {
+          txtName: `_erpnext-website-verification.${domainAlias.domain}`,
+          txtValue: `erpnext-website-verification=${domainAlias.verificationToken}`,
+        },
+        dnsRouting: { cnameTarget: currentWebsite.hostname },
+        primaryDomain: currentWebsite.customDomain,
+      });
+      return;
+    }
     const website = await websiteService.addCustomDomain(user, id, body.domain);
     reply.code(201).send({
       website,
@@ -345,6 +387,22 @@ export function registerWebsiteRoutes(
       },
       dnsRouting: { cnameTarget: website.hostname },
     });
+  });
+
+  app.post('/api/websites/:id/domains/:domainId/verify', { preHandler: requireAuth }, async (request, reply) => {
+    const { user } = getAuth(request);
+    const { id } = websiteIdParams.parse(request.params);
+    const { domainId } = z.object({ domainId: z.string().min(1) }).parse(request.params);
+    await websiteService.verifyDomainAlias(user, id, domainId);
+    reply.code(202).send({ status: 'configuring' });
+  });
+
+  app.delete('/api/websites/:id/domains/:domainId', { preHandler: requireAuth }, async (request, reply) => {
+    const { user } = getAuth(request);
+    const { id } = websiteIdParams.parse(request.params);
+    const { domainId } = z.object({ domainId: z.string().min(1) }).parse(request.params);
+    await websiteService.removeDomainAlias(user, id, domainId);
+    reply.code(202).send({ status: 'removing' });
   });
 
   app.post('/api/websites/:id/domains/verify', { preHandler: requireAuth }, async (request, reply) => {
@@ -375,24 +433,28 @@ export function registerWebsiteRoutes(
     if (!website) {
       const templates = websiteService.templates();
       const body = `<div class="workspace-page-heading"><a class="workspace-back-link" href="/dashboard/instances/${encodeURIComponent(id)}">← ERP workspace</a><div class="page-heading"><div><p class="muted">Public presence</p><h1>Create a website</h1></div></div></div>
-        <p class="muted">Choose a professionally structured starting point. Your ERPNext workspace stays separate, and you can customize every page and section.</p>
+        <p class="muted">Choose a starting point for your public website. Your ERPNext workspace stays separate, and every page and section can be customized.</p>
+        <p class="website-template-notice"><strong>Before publishing:</strong> starter copy is sample content. Replace placeholder contact details, customer proof, and pricing with verified information.</p>
         <div class="website-template-grid">${templates.map((template) => `<article class="card">
-          <p class="eyebrow">${template.pages.length} starter pages</p><h2>${escapeHtml(template.name)}</h2><p>${escapeHtml(template.description)}</p>
+          <div class="website-template-copy"><p class="eyebrow">${template.pages.length} starter pages</p><h2>${escapeHtml(template.name)}</h2><p>${escapeHtml(template.description)}</p></div>
+          <div class="website-template-preview" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+          <div class="website-template-pages" role="group" aria-label="Included pages">${template.pages.map((page) => `<span>${escapeHtml(page.title)}</span>`).join('')}</div>
           <form method="post" action="/dashboard/instances/${encodeURIComponent(id)}/website">
             <input type="hidden" name="templateId" value="${template.id}">
-            <button class="action" type="submit">Use this template</button>
+            <button class="action" type="submit">Start with ${escapeHtml(template.name)}</button>
           </form>
         </article>`).join('')}</div>`;
       reply.type('text/html').send(websiteLayout('Create a website', body, user));
       return;
     }
     const query = request.query as { page?: string; error?: string };
+    const domainAliases = await websiteService.listDomainAliases(user, website.id);
     const selectedPage = website.pages.find((page) => page.id === query.page) ??
       website.pages.find((page) => page.slug === 'home') ??
       website.pages[0] ??
       null;
     reply.type('text/html').send(
-      builderPage(website, selectedPage, user, query.error ?? ''),
+      builderPage(website, domainAliases, selectedPage, user, query.error ?? ''),
     );
   });
 

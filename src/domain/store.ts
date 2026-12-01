@@ -19,6 +19,7 @@ import type {
   User,
   UserRole,
   Website,
+  WebsiteDomainAlias,
   WebsitePatch,
 } from './types.js';
 
@@ -141,6 +142,39 @@ export interface Store {
   findWebsiteByInstanceId(instanceId: string): Promise<Website | null>;
   findWebsiteBySlug(slug: string): Promise<Website | null>;
   findWebsiteByCustomDomain(domain: string): Promise<Website | null>;
+  listWebsiteDomainAliases(websiteId: string): Promise<WebsiteDomainAlias[]>;
+  findWebsiteDomainAliasByDomain(domain: string): Promise<WebsiteDomainAlias | null>;
+  findWebsiteDomainAliasForOperation(instanceId: string): Promise<WebsiteDomainAlias | null>;
+  createWebsiteDomainAlias(
+    websiteId: string,
+    domain: string,
+    verificationToken: string,
+    expectedVersion: number,
+  ): Promise<WebsiteDomainAlias>;
+  deleteWebsiteDomainAlias(id: string, expectedVersion: number): Promise<void>;
+  queueWebsiteDomainAliasJob(
+    instanceId: string,
+    aliasId: string,
+    status: 'configuring' | 'removing',
+    expectedVersion: number,
+    maxAttempts: number,
+  ): Promise<ProvisioningJob>;
+  completeWebsiteDomainAliasJob(
+    jobId: string,
+    instanceId: string,
+    aliasId: string,
+    claim: { attempts: number; lockedAt: Date },
+    removing: boolean,
+  ): Promise<boolean>;
+  recordWebsiteDomainAliasFailure(
+    jobId: string,
+    instanceId: string,
+    aliasId: string,
+    claim: { attempts: number; lockedAt: Date },
+    exhausted: boolean,
+    nextRunAt: Date,
+    error: string,
+  ): Promise<boolean>;
   listWebsites(): Promise<Website[]>;
   updateWebsite(id: string, patch: WebsitePatch, expectedVersion?: number): Promise<Website>;
   queueWebsiteDomainJob(

@@ -52,6 +52,7 @@ export const websiteBlockSchema = z.object({
     (value) => value === '' || /^https:\/\/[^\s]+$/i.test(value),
     'Images must use an HTTPS URL',
   ),
+  imageAlt: z.string().trim().max(240).default(''),
   items: z.array(blockItemSchema).max(16),
 });
 export type WebsiteBlock = z.infer<typeof websiteBlockSchema>;
@@ -149,6 +150,7 @@ export function newWebsiteBlock(type: WebsiteBlockType, id: string): WebsiteBloc
     ctaLabel: '',
     ctaHref: '',
     imageUrl: '',
+    imageAlt: '',
     items: [],
   };
 }

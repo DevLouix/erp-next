@@ -5,6 +5,7 @@ import { normalizeCustomDomain } from '../instances/validation.js';
 
 export interface DomainIngress {
   configure(domain: string, surface?: 'erp' | 'website'): Promise<void>;
+  configureWebsiteAlias(domain: string, primaryDomain: string): Promise<void>;
   remove(domain: string): Promise<void>;
 }
 
@@ -64,11 +65,22 @@ export class TraefikFileIngress implements DomainIngress {
 
   async configure(input: string, surface: 'erp' | 'website' = 'erp'): Promise<void> {
     const domain = this.normalize(input);
+    await this.writeRoute(domain, this.routeConfig(domain, surface));
+  }
+
+  async configureWebsiteAlias(input: string, primaryInput: string): Promise<void> {
+    const domain = this.normalize(input);
+    const primaryDomain = this.normalize(primaryInput);
+    if (domain === primaryDomain) throw new Error('A website domain alias cannot redirect to itself');
+    await this.writeRoute(domain, this.routeConfig(domain, 'website-alias', primaryDomain));
+  }
+
+  private async writeRoute(domain: string, config: string): Promise<void> {
     await mkdir(this.options.routesDir, { recursive: true });
     const destination = this.routePath(domain);
     const temporary = `${destination}.${randomBytes(8).toString('hex')}.tmp`;
     try {
-      await writeFile(temporary, this.routeConfig(domain, surface), { encoding: 'utf8', mode: 0o640, flag: 'wx' });
+      await writeFile(temporary, config, { encoding: 'utf8', mode: 0o640, flag: 'wx' });
       await rename(temporary, destination);
     } finally {
       await rm(temporary, { force: true });
@@ -91,31 +103,52 @@ export class TraefikFileIngress implements DomainIngress {
     return join(this.options.routesDir, `custom-domain-${id}.yml`);
   }
 
-  private routeConfig(domain: string, surface: 'erp' | 'website'): string {
+  private routeConfig(
+    domain: string,
+    surface: 'erp' | 'website' | 'website-alias',
+    primaryDomain?: string,
+  ): string {
     const id = createHash('sha256').update(domain).digest('hex');
     const router = `custom-domain-${id}`;
     const service = `custom-domain-${id}`;
     const middleware = `custom-domain-${id}-https`;
-    const upstreamUrl = surface === 'website' ? this.websiteUpstreamUrl : this.upstreamUrl;
+    const upstreamUrl = surface === 'erp' ? this.upstreamUrl : this.websiteUpstreamUrl;
+    const redirectMiddleware = `${middleware}-canonical`;
+    const routeMiddlewares = surface === 'website-alias'
+      ? [redirectMiddleware]
+      : [middleware];
+    const httpMiddleware = surface === 'website-alias' ? redirectMiddleware : middleware;
+    const redirectConfig = surface === 'website-alias'
+      ? [
+          `    ${redirectMiddleware}:`,
+          '      redirectRegex:',
+          `        regex: ${JSON.stringify(`^https?://${domain.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(.*)$`)}`,
+          `        replacement: ${JSON.stringify(`https://${primaryDomain}$1`)}`,
+          '        permanent: true',
+        ]
+      : [
+          `    ${middleware}:`,
+          '      redirectScheme:',
+          '        scheme: https',
+          '        permanent: true',
+        ];
     return [
       'http:',
       '  routers:',
       `    ${router}-https:`,
       `      rule: "Host(\`${domain}\`)"`,
       `      entryPoints: [${this.httpsEntryPoint}]`,
+      `      middlewares: [${routeMiddlewares.join(', ')}]`,
       `      service: ${service}`,
       `      tls:`,
       `        certResolver: ${this.certResolver}`,
       `    ${router}-http:`,
       `      rule: "Host(\`${domain}\`)"`,
       `      entryPoints: [${this.httpEntryPoint}]`,
-      `      middlewares: [${middleware}]`,
+      `      middlewares: [${httpMiddleware}]`,
       `      service: ${service}`,
       '  middlewares:',
-      `    ${middleware}:`,
-      '      redirectScheme:',
-      '        scheme: https',
-      '        permanent: true',
+      ...redirectConfig,
       '  services:',
       `    ${service}:`,
       '      loadBalancer:',

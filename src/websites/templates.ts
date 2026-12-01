@@ -42,9 +42,9 @@ const templates: WebsiteTemplate[] = [
           block('logo-strip', {
             heading: 'Trusted by teams who value good work',
             items: [
-              { title: 'Northstar', body: '', meta: '' },
-              { title: 'Fieldworks', body: '', meta: '' },
-              { title: 'Meridian', body: '', meta: '' },
+              { title: 'Add approved client name', body: '', meta: '' },
+              { title: 'Add approved client name', body: '', meta: '' },
+              { title: 'Add approved client name', body: '', meta: '' },
             ],
           }),
           block('feature-grid', {
@@ -56,8 +56,8 @@ const templates: WebsiteTemplate[] = [
             ],
           }),
           block('testimonials', {
-            heading: 'A partner we can rely on',
-            items: [{ title: '“They brought clarity to a complex decision and helped our team deliver with confidence.”', body: 'Chief Operating Officer', meta: 'Client testimonial' }],
+            heading: 'What our clients say',
+            items: [{ title: 'Add a customer-approved quote', body: 'Add the speaker name and role', meta: 'Publish only with permission' }],
           }),
           block('cta', {
             heading: 'Let’s talk about what’s next',
@@ -107,7 +107,7 @@ const templates: WebsiteTemplate[] = [
         metaDescription: 'Get in touch with our team.',
         blocks: [
           block('hero', { heading: 'Start a conversation', body: 'Share a little about what you need. We’ll get back to you with a useful next step.' }),
-          block('contact', { heading: 'We’re here to help', body: 'Email us and our team will respond within one business day.', ctaLabel: 'Email our team', ctaHref: 'mailto:hello@example.com' }),
+          block('contact', { heading: 'We’re here to help', body: 'Add your approved contact details and response time.', ctaLabel: '', ctaHref: '' }),
         ],
       },
     ],
@@ -125,8 +125,8 @@ const templates: WebsiteTemplate[] = [
           block('hero', { eyebrow: 'Work smarter, together', heading: 'One platform. Less busywork.', body: 'Bring your team, workflows, and business data together so everyone can focus on meaningful work.', ctaLabel: 'See how it works', ctaHref: '/features' }),
           block('logo-strip', { heading: 'Chosen by teams building what’s next', items: [{ title: 'Atlas', body: '', meta: '' }, { title: 'Cedar', body: '', meta: '' }, { title: 'Orbit', body: '', meta: '' }] }),
           block('feature-grid', { heading: 'Everything your team needs to move faster', items: [{ title: 'One source of truth', body: 'Keep important work visible and information easy to find.', meta: '' }, { title: 'Automate the routine', body: 'Spend less time repeating tasks and more time improving outcomes.', meta: '' }, { title: 'Scale with confidence', body: 'Give every team the structure and visibility to grow well.', meta: '' }] }),
-          block('stats', { heading: 'Progress you can measure', items: [{ title: '30%', body: 'Less time spent on manual work', meta: '' }, { title: '2×', body: 'Faster team handoffs', meta: '' }, { title: '99.9%', body: 'Service availability', meta: '' }] }),
-          block('pricing', { heading: 'A plan for every stage', items: [{ title: 'Starter', body: 'For small teams getting organized.', meta: 'From $19 / user' }, { title: 'Business', body: 'For teams ready to scale their operations.', meta: 'From $49 / user' }, { title: 'Enterprise', body: 'For complex organizations and advanced controls.', meta: 'Let’s talk' }] }),
+          block('stats', { heading: 'Progress you can measure', items: [{ title: 'Add a verified result', body: 'Describe the measurable outcome', meta: '' }, { title: 'Add a verified result', body: 'Describe the measurable outcome', meta: '' }, { title: 'Add a verified result', body: 'Describe the measurable outcome', meta: '' }] }),
+          block('pricing', { heading: 'A plan for every stage', items: [{ title: 'Starter', body: 'Describe who this plan is for.', meta: 'Add your price' }, { title: 'Business', body: 'Describe who this plan is for.', meta: 'Add your price' }, { title: 'Enterprise', body: 'Describe who this plan is for.', meta: 'Contact us for pricing' }] }),
           block('cta', { heading: 'See what better work feels like', body: 'Start with a conversation. We’ll help you find the right fit.', ctaLabel: 'Book a demo', ctaHref: '/contact' }),
         ],
       },
@@ -146,7 +146,7 @@ const templates: WebsiteTemplate[] = [
         metaDescription: 'Learn about our mission and the team behind the product.',
         blocks: [
           block('hero', { heading: 'Technology should make work more human', body: 'We build tools that help people spend less time managing work and more time making a difference.' }),
-          block('testimonials', { heading: 'Built with our customers', items: [{ title: '“The product feels like it was designed by people who understand how our team actually works.”', body: 'VP of Operations', meta: 'Customer story' }] }),
+          block('testimonials', { heading: 'Built with our customers', items: [{ title: 'Add a customer-approved quote', body: 'Add the speaker name and role', meta: 'Publish only with permission' }] }),
         ],
       },
       {
@@ -155,7 +155,7 @@ const templates: WebsiteTemplate[] = [
         metaDescription: 'Talk with our team about your goals.',
         blocks: [
           block('hero', { heading: 'Let’s find your best next step', body: 'Tell us what you’re trying to improve. We’ll show you what’s possible.' }),
-          block('contact', { heading: 'Talk to a product expert', body: 'We can help with product questions, plans, and implementation.', ctaLabel: 'Email sales', ctaHref: 'mailto:sales@example.com' }),
+          block('contact', { heading: 'Talk to a product expert', body: 'Add your approved sales contact details and response time.', ctaLabel: '', ctaHref: '' }),
         ],
       },
     ],
@@ -171,7 +171,7 @@ const templates: WebsiteTemplate[] = [
         metaDescription: 'Independent thinking and thoughtful work for ambitious brands.',
         blocks: [
           block('hero', { eyebrow: 'Independent studio · Est. 2012', heading: 'Make your next big idea matter', body: 'We help ambitious teams turn clear thinking into brands, products, and experiences people remember.', ctaLabel: 'View our work', ctaHref: '/work' }),
-          block('case-studies', { heading: 'Selected work', items: [{ title: 'A clearer signal', body: 'Brand strategy · Identity · Digital', meta: 'Northstar' }, { title: 'A new kind of local', body: 'Research · Experience · Launch', meta: 'Fieldworks' }, { title: 'From complex to clear', body: 'Positioning · Campaign', meta: 'Meridian' }] }),
+          block('case-studies', { heading: 'Selected work', items: [{ title: 'Add a project title', body: 'Summarize the approved work and outcome.', meta: 'Add client name with permission' }, { title: 'Add a project title', body: 'Summarize the approved work and outcome.', meta: 'Add client name with permission' }, { title: 'Add a project title', body: 'Summarize the approved work and outcome.', meta: 'Add client name with permission' }] }),
           block('feature-grid', { heading: 'Small senior teams. Meaningful outcomes.', items: [{ title: 'Find the signal', body: 'Research and strategy that gives your team a clear direction.', meta: '' }, { title: 'Create with intent', body: 'Distinctive design built to work across every touchpoint.', meta: '' }, { title: 'Make it real', body: 'Thoughtful delivery that keeps quality high from concept to launch.', meta: '' }] }),
           block('cta', { heading: 'Have a good challenge for us?', body: 'We’d love to hear what you’re working on.', ctaLabel: 'Start a project', ctaHref: '/contact' }),
         ],
@@ -182,7 +182,7 @@ const templates: WebsiteTemplate[] = [
         metaDescription: 'Selected projects and client outcomes.',
         blocks: [
           block('hero', { heading: 'A selection of our work', body: 'Different challenges, thoughtful collaborations, and outcomes that make a difference.' }),
-          block('case-studies', { heading: 'Featured projects', items: [{ title: 'A clearer signal', body: 'Brand strategy · Identity · Digital', meta: 'Northstar' }, { title: 'A new kind of local', body: 'Research · Experience · Launch', meta: 'Fieldworks' }, { title: 'From complex to clear', body: 'Positioning · Campaign', meta: 'Meridian' }] }),
+          block('case-studies', { heading: 'Featured projects', items: [{ title: 'Add a project title', body: 'Summarize the approved work and outcome.', meta: 'Add client name with permission' }, { title: 'Add a project title', body: 'Summarize the approved work and outcome.', meta: 'Add client name with permission' }, { title: 'Add a project title', body: 'Summarize the approved work and outcome.', meta: 'Add client name with permission' }] }),
         ],
       },
       {
@@ -191,7 +191,7 @@ const templates: WebsiteTemplate[] = [
         metaDescription: 'Meet the people behind our independent creative studio.',
         blocks: [
           block('hero', { heading: 'Curious by nature. Serious about the work.', body: 'We bring strategy, design, and technology together to make useful, lasting things.' }),
-          block('stats', { heading: 'A small team with a wide reach', items: [{ title: '12', body: 'Years working together', meta: '' }, { title: '80+', body: 'Projects launched', meta: '' }, { title: '14', body: 'Markets reached', meta: '' }] }),
+          block('stats', { heading: 'A small team with a wide reach', items: [{ title: 'Add a verified result', body: 'Describe the measure and timeframe', meta: '' }, { title: 'Add a verified result', body: 'Describe the measure and timeframe', meta: '' }, { title: 'Add a verified result', body: 'Describe the measure and timeframe', meta: '' }] }),
         ],
       },
       {
@@ -200,7 +200,7 @@ const templates: WebsiteTemplate[] = [
         metaDescription: 'Start a conversation about your next project.',
         blocks: [
           block('hero', { heading: 'Let’s make something meaningful', body: 'Share the opportunity, the challenge, or the rough idea. We’ll take it from there.' }),
-          block('contact', { heading: 'Get in touch', body: 'New projects and interesting collaborations are always welcome.', ctaLabel: 'Email the studio', ctaHref: 'mailto:hello@example.com' }),
+          block('contact', { heading: 'Get in touch', body: 'Add your approved contact details and response time.', ctaLabel: '', ctaHref: '' }),
         ],
       },
     ],
@@ -217,8 +217,8 @@ const templates: WebsiteTemplate[] = [
         blocks: [
           block('hero', { eyebrow: 'Proudly serving our community', heading: 'Good service. Right around the corner.', body: 'Friendly experts, clear options, and thoughtful work you can count on.', ctaLabel: 'Get in touch', ctaHref: '/contact' }),
           block('feature-grid', { heading: 'Here when you need us', items: [{ title: 'Local expertise', body: 'Advice from people who know the community and the work.', meta: '' }, { title: 'Clear, fair pricing', body: 'Know what to expect before work begins.', meta: '' }, { title: 'Service you can trust', body: 'We take care of the details and stand behind our work.', meta: '' }] }),
-          block('testimonials', { heading: 'Neighbors say it best', items: [{ title: '“Friendly, professional, and exactly what we needed. We’ll be back.”', body: 'Local customer', meta: 'Customer review' }] }),
-          block('contact', { heading: 'Visit or call us', body: 'We’re happy to help you choose the right service.', ctaLabel: 'Call our team', ctaHref: 'tel:+10000000000' }),
+          block('testimonials', { heading: 'What customers say', items: [{ title: 'Add a customer-approved review', body: 'Add the reviewer name or approved attribution', meta: 'Publish only with permission' }] }),
+          block('contact', { heading: 'Visit or call us', body: 'Add your real address, opening hours, and phone number.', ctaLabel: '', ctaHref: '' }),
         ],
       },
       {
@@ -245,7 +245,7 @@ const templates: WebsiteTemplate[] = [
         metaDescription: 'Find our business and get in touch.',
         blocks: [
           block('hero', { heading: 'We’re easy to reach', body: 'Call, email, or visit. We’ll help you figure out what you need.' }),
-          block('contact', { heading: 'Get in touch', body: 'Add your real address, hours, and contact details in Website settings.', ctaLabel: 'Email us', ctaHref: 'mailto:hello@example.com' }),
+          block('contact', { heading: 'Get in touch', body: 'Add your real address, opening hours, and approved contact details.', ctaLabel: '', ctaHref: '' }),
         ],
       },
     ],

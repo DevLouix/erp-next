@@ -62,7 +62,7 @@ function renderBlock(block: WebsiteBlock, index: number): string {
       </div></section>`;
     case 'split-content':
       return `<section class="section" ${labelledBy}><div class="section-inner split-layout">
-        ${block.imageUrl ? `<img class="split-image" src="${escapeHtml(block.imageUrl)}" alt="${escapeHtml(block.items[0]?.meta ?? '')}" loading="lazy">` : ''}
+        ${block.imageUrl ? `<img class="split-image" src="${escapeHtml(block.imageUrl)}" alt="${escapeHtml(block.imageAlt)}" loading="lazy">` : ''}
         <div>${eyebrow}${sectionHeading}${body}${cta}</div>
       </div></section>`;
     case 'testimonials':

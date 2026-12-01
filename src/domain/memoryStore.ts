@@ -21,6 +21,7 @@ import type {
   User,
   UserRole,
   Website,
+  WebsiteDomainAlias,
   WebsitePatch,
 } from './types.js';
 import type { Store } from './store.js';
@@ -53,6 +54,7 @@ export class MemoryStore implements Store {
   private users = new Map<string, User>();
   private instances = new Map<string, Instance>();
   private websites = new Map<string, Website>();
+  private websiteDomainAliases = new Map<string, WebsiteDomainAlias>();
   private instanceCredentials = new Map<string, EncryptedInstanceCredentials>();
   private jobs = new Map<string, ProvisioningJob>();
   private siteBackups = new Map<string, SiteBackup>();
@@ -642,6 +644,196 @@ export class MemoryStore implements Store {
     return null;
   }
 
+  async listWebsiteDomainAliases(websiteId: string): Promise<WebsiteDomainAlias[]> {
+    return [...this.websiteDomainAliases.values()]
+      .filter((alias) => alias.websiteId === websiteId)
+      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+  }
+
+  async findWebsiteDomainAliasByDomain(domain: string): Promise<WebsiteDomainAlias | null> {
+    return [...this.websiteDomainAliases.values()].find((alias) => alias.domain === domain) ?? null;
+  }
+
+  async findWebsiteDomainAliasForOperation(instanceId: string): Promise<WebsiteDomainAlias | null> {
+    const website = await this.findWebsiteByInstanceId(instanceId);
+    if (!website) return null;
+    return [...this.websiteDomainAliases.values()].find(
+      (alias) => alias.websiteId === website.id && ['configuring', 'removing'].includes(alias.status),
+    ) ?? null;
+  }
+
+  async createWebsiteDomainAlias(
+    websiteId: string,
+    domain: string,
+    verificationToken: string,
+    expectedVersion: number,
+  ): Promise<WebsiteDomainAlias> {
+    const website = this.websites.get(websiteId);
+    if (!website) throw new ValidationError('Website not found');
+    if (website.version !== expectedVersion) {
+      throw new ValidationError('This website changed in another session. Reload and try again.');
+    }
+    if (
+      website.status !== 'published' ||
+      !website.customDomain ||
+      !website.pages.some((page) => page.slug === 'home' && page.status === 'published')
+    ) {
+      throw new ValidationError('A website domain alias requires a primary domain and a published homepage');
+    }
+    if ((await this.listWebsiteDomainAliases(websiteId)).length >= 20) {
+      throw new ValidationError('A website can have up to 20 domain aliases');
+    }
+    const conflictingWebsite = await this.findWebsiteByCustomDomain(domain);
+    const conflictingAlias = await this.findWebsiteDomainAliasByDomain(domain);
+    const conflictingInstance =
+      await this.findInstanceByHostname(domain) ??
+      await this.findInstanceByCustomDomain(domain);
+    if (website.customDomain === domain || conflictingWebsite || conflictingAlias || conflictingInstance) {
+      throw new DuplicateError('custom_domain', domain);
+    }
+    await this.updateWebsite(websiteId, {}, expectedVersion);
+    const alias: WebsiteDomainAlias = {
+      id: this.nextId('wda'),
+      websiteId,
+      domain,
+      verificationToken,
+      status: 'pending',
+      createdAt: new Date(),
+      verifiedAt: null,
+      error: null,
+    };
+    this.websiteDomainAliases.set(alias.id, alias);
+    return alias;
+  }
+
+  async deleteWebsiteDomainAlias(id: string, expectedVersion: number): Promise<void> {
+    const alias = this.websiteDomainAliases.get(id);
+    if (!alias) throw new ValidationError('Website domain not found');
+    const website = this.websites.get(alias.websiteId);
+    if (!website) throw new ValidationError('Website not found');
+    await this.updateWebsite(website.id, {}, expectedVersion);
+    this.websiteDomainAliases.delete(id);
+  }
+
+  async queueWebsiteDomainAliasJob(
+    instanceId: string,
+    aliasId: string,
+    status: 'configuring' | 'removing',
+    expectedVersion: number,
+    maxAttempts: number,
+  ): Promise<ProvisioningJob> {
+    const instance = this.instances.get(instanceId);
+    const website = await this.findWebsiteByInstanceId(instanceId);
+    const alias = this.websiteDomainAliases.get(aliasId);
+    if (
+      !instance ||
+      instance.status !== 'ready' ||
+      !website ||
+      website.siteStatus !== 'ready' ||
+      website.status !== 'published' ||
+      !website.customDomain ||
+      website.customDomainStatus !== 'active' ||
+      !website.pages.some((page) => page.slug === 'home' && page.status === 'published') ||
+      !alias ||
+      alias.websiteId !== website.id
+    ) {
+      throw new ValidationError('A website domain alias requires an active primary domain and a published homepage');
+    }
+    if (website.version !== expectedVersion) {
+      throw new ValidationError('This website changed in another session. Reload and try again.');
+    }
+    const latest = await this.findLatestJobForInstance(instanceId);
+    if (latest && ['queued', 'running'].includes(latest.status)) {
+      throw new DuplicateError('active_job_for_instance', instanceId);
+    }
+    const job = latest
+      ? await this.patchJob(latest.id, {
+          type: 'website-domain',
+          status: 'queued',
+          attempts: 0,
+          maxAttempts,
+          nextRunAt: new Date(),
+          lockedAt: null,
+          cleanupBeforeRun: false,
+          lastError: null,
+          siteBackupId: null,
+          rollbackSiteBackupId: null,
+        })
+      : await this.createJob({ instanceId, maxAttempts, type: 'website-domain' });
+    await this.updateWebsite(website.id, {}, expectedVersion);
+    this.websiteDomainAliases.set(aliasId, {
+      ...alias,
+      status,
+      error: null,
+    });
+    return job;
+  }
+
+  async completeWebsiteDomainAliasJob(
+    jobId: string,
+    instanceId: string,
+    aliasId: string,
+    claim: { attempts: number; lockedAt: Date },
+    removing: boolean,
+  ): Promise<boolean> {
+    const job = this.jobs.get(jobId);
+    const alias = this.websiteDomainAliases.get(aliasId);
+    const website = alias ? this.websites.get(alias.websiteId) : null;
+    if (
+      !job || job.type !== 'website-domain' || job.status !== 'running' || !alias || !website ||
+      website.instanceId !== instanceId || job.attempts !== claim.attempts ||
+      job.lockedAt?.getTime() !== claim.lockedAt.getTime()
+    ) return false;
+    const now = new Date();
+    this.jobs.set(jobId, { ...job, status: 'succeeded', lockedAt: null, lastError: null, updatedAt: now });
+    if (removing) {
+      this.websiteDomainAliases.delete(aliasId);
+      await this.updateWebsite(website.id, {});
+    } else {
+      this.websiteDomainAliases.set(aliasId, {
+        ...alias,
+        status: 'active',
+        verifiedAt: alias.verifiedAt ?? now,
+        error: null,
+      });
+      await this.updateWebsite(website.id, {});
+    }
+    return true;
+  }
+
+  async recordWebsiteDomainAliasFailure(
+    jobId: string,
+    instanceId: string,
+    aliasId: string,
+    claim: { attempts: number; lockedAt: Date },
+    exhausted: boolean,
+    nextRunAt: Date,
+    error: string,
+  ): Promise<boolean> {
+    const job = this.jobs.get(jobId);
+    const alias = this.websiteDomainAliases.get(aliasId);
+    const website = alias ? this.websites.get(alias.websiteId) : null;
+    if (
+      !job || job.type !== 'website-domain' || job.status !== 'running' || !alias || !website ||
+      website.instanceId !== instanceId || job.attempts !== claim.attempts ||
+      job.lockedAt?.getTime() !== claim.lockedAt.getTime()
+    ) return false;
+    const now = new Date();
+    this.jobs.set(jobId, {
+      ...job,
+      status: exhausted ? 'failed' : 'queued',
+      lockedAt: null,
+      nextRunAt: exhausted ? job.nextRunAt : nextRunAt,
+      lastError: error,
+      updatedAt: now,
+    });
+    if (exhausted) {
+      this.websiteDomainAliases.set(aliasId, { ...alias, status: 'failed', error });
+      await this.updateWebsite(website.id, {});
+    }
+    return true;
+  }
+
   async listWebsites(): Promise<Website[]> {
     return [...this.websites.values()].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
   }
@@ -658,10 +850,11 @@ export class MemoryStore implements Store {
     }
     if (patch.customDomain) {
       const conflictingWebsite = await this.findWebsiteByCustomDomain(patch.customDomain);
+      const conflictingAlias = await this.findWebsiteDomainAliasByDomain(patch.customDomain);
       const conflictingInstance =
         await this.findInstanceByHostname(patch.customDomain) ??
         await this.findInstanceByCustomDomain(patch.customDomain);
-      if (conflictingWebsite && conflictingWebsite.id !== id || conflictingInstance) {
+      if (conflictingWebsite && conflictingWebsite.id !== id || conflictingAlias || conflictingInstance) {
         throw new DuplicateError('custom_domain', patch.customDomain);
       }
     }
@@ -853,7 +1046,12 @@ export class MemoryStore implements Store {
   async deleteInstance(id: string): Promise<void> {
     this.instances.delete(id);
     const website = await this.findWebsiteByInstanceId(id);
-    if (website) this.websites.delete(website.id);
+    if (website) {
+      this.websites.delete(website.id);
+      for (const [aliasId, alias] of this.websiteDomainAliases) {
+        if (alias.websiteId === website.id) this.websiteDomainAliases.delete(aliasId);
+      }
+    }
     this.instanceCredentials.delete(id);
     for (const [jobId, job] of this.jobs) {
       if (job.instanceId === id) this.jobs.delete(jobId);

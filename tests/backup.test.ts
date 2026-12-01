@@ -305,7 +305,7 @@ describe('restore onto another instance', () => {
           }
         : page
     ));
-    await source.store.updateWebsite(sourceWebsite.id, {
+    const sourceWithPrimary = await source.store.updateWebsite(sourceWebsite.id, {
       pages,
       status: 'published',
       customDomain: 'www.acme.com',
@@ -314,9 +314,17 @@ describe('restore onto another instance', () => {
       customDomainCreatedAt: new Date(),
       customDomainVerifiedAt: new Date(),
     });
+    await source.store.createWebsiteDomainAlias(
+      sourceWebsite.id,
+      'acme.com',
+      'source-alias-token',
+      sourceWithPrimary.version,
+    );
     const snapshot = await exportSnapshot(source, sourceAdmin.cookie);
     expect(snapshot.websites).toHaveLength(1);
     expect(JSON.stringify(snapshot)).not.toContain('source-verification-token');
+    expect(JSON.stringify(snapshot)).not.toContain('source-alias-token');
+    expect((snapshot.websites as Array<Record<string, unknown>>)[0]?.domainAliases).toEqual(['acme.com']);
 
     const target = await app();
     const targetAdmin = await loginAs(target, {
@@ -343,6 +351,9 @@ describe('restore onto another instance', () => {
     expect(targetWebsite?.customDomainStatus).toBe('pending');
     expect(targetWebsite?.customDomainVerifiedAt).toBeNull();
     expect(targetWebsite?.customDomainVerificationToken).not.toBe('source-verification-token');
+    const restoredAlias = await target.store.findWebsiteDomainAliasByDomain('acme.com');
+    expect(restoredAlias?.status).toBe('pending');
+    expect(restoredAlias?.verificationToken).not.toBe('source-alias-token');
     expect((await target.store.findLatestJobForInstance(targetInstance!.id))?.type)
       .toBe('website-provision');
   });

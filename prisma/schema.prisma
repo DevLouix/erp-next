@@ -107,9 +107,26 @@ model Website {
   updatedAt                    DateTime @updatedAt @map("updated_at")
 
   instance Instance @relation(fields: [instanceId], references: [id], onDelete: Cascade)
+  domainAliases WebsiteDomainAlias[]
 
   @@index([status, updatedAt])
   @@map("websites")
+}
+
+model WebsiteDomainAlias {
+  id                String    @id @default(cuid())
+  websiteId         String    @map("website_id")
+  domain            String    @unique
+  verificationToken String    @map("verification_token")
+  status            String    @default("pending")
+  createdAt         DateTime  @default(now()) @map("created_at")
+  verifiedAt        DateTime? @map("verified_at")
+  error             String?
+
+  website Website @relation(fields: [websiteId], references: [id], onDelete: Cascade)
+
+  @@index([websiteId, status])
+  @@map("website_domain_aliases")
 }
 
 model SiteBackup {

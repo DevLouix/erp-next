@@ -25,6 +25,13 @@ import type { InstanceService } from '../services/instanceService.js';
 import type { WebhookService } from '../services/webhookService.js';
 import type { WebsiteService } from '../services/websiteService.js';
 
+export interface RuntimeCapabilities {
+  persistenceMode: 'prisma' | 'memory';
+  provisioningMode: 'frappe-bench' | 'simulated';
+  ingressMode: 'traefik-file' | 'disabled';
+  authMode: 'truemoi-oauth' | 'operator-session';
+}
+
 export interface ApiRouterDeps {
   uow: UnitOfWork;
   eventBus: DomainEventBus;
@@ -35,6 +42,8 @@ export interface ApiRouterDeps {
   adminService: AdminService;
   webhookService: WebhookService;
   baseDomain: string;
+  capabilities?: RuntimeCapabilities;
+  resolveSessionUser?: (req: Request) => Promise<User | null>;
 }
 
 const roleBody = z.object({ role: z.enum(['user', 'admin']) });
@@ -64,10 +73,24 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
   router.use(express.json({ limit: '2mb' }));
 
   const resolveActor = async (req: Request): Promise<User> => {
+    if (deps.resolveSessionUser) {
+      const sessionUser = await deps.resolveSessionUser(req);
+      if (sessionUser) {
+        if (sessionUser.disabled) throw new ForbiddenError('This account is disabled');
+        return sessionUser;
+      }
+      if (deps.capabilities?.authMode === 'truemoi-oauth') {
+        throw new UnauthorizedError('Authentication required via Truemoi OAuth');
+      }
+    }
     const requestedId =
       (typeof req.headers['x-operator-user-id'] === 'string' && req.headers['x-operator-user-id']) ||
       'usr_admin_1';
-    const user = await deps.uow.users.findById(requestedId);
+    let user = await deps.uow.users.findById(requestedId);
+    if (!user && requestedId === 'usr_admin_1') {
+      const allUsers = await deps.uow.users.list();
+      user = allUsers.find((u) => u.role === 'admin' && !u.disabled) ?? allUsers[0] ?? null;
+    }
     if (!user) throw new UnauthorizedError('Active operator session not found');
     if (user.disabled) throw new ForbiddenError('This account is disabled');
     return user;
@@ -82,6 +105,12 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
         workerRunning: deps.worker.isRunning(),
         registeredHandlers: deps.worker.registry.listRegisteredTypes(),
         queueDepth: jobs.filter((j) => j.status === 'queued').length,
+        capabilities: deps.capabilities ?? {
+          persistenceMode: 'memory',
+          provisioningMode: 'simulated',
+          ingressMode: 'disabled',
+          authMode: 'operator-session',
+        },
         timestamp: new Date().toISOString(),
       });
     }),
@@ -96,6 +125,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
         user,
         availableOperators: allUsers,
         baseDomain: deps.baseDomain,
+        capabilities: deps.capabilities,
       });
     }),
   );

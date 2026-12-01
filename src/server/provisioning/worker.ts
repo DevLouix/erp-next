@@ -13,6 +13,9 @@ import {
   WebsiteProvisionHandler,
   WebsitePublishHandler,
 } from './handlers.js';
+import type { BenchClient } from './bench.js';
+import type { DomainIngress } from './domainIngress.js';
+import type { HealthWaiter } from './health.js';
 import { computeBackoffMs, JobHandlerRegistry, type JobExecutionContext } from './jobHandler.js';
 
 export interface WorkerOptions {
@@ -21,6 +24,11 @@ export interface WorkerOptions {
   encryptionKey: string;
   lockTimeoutMs?: number;
   pollIntervalMs?: number;
+  bench?: BenchClient;
+  domainIngress?: DomainIngress;
+  health?: HealthWaiter;
+  routingMode?: 'strict' | 'best-effort' | 'skip';
+  defaultErpnextAdminPassword?: string;
 }
 
 /**
@@ -36,6 +44,11 @@ export class ProvisioningWorker {
   private readonly encryptionKey: string;
   private readonly lockTimeoutMs: number;
   private readonly pollIntervalMs: number;
+  private readonly bench?: BenchClient;
+  private readonly domainIngress?: DomainIngress;
+  private readonly health?: HealthWaiter;
+  private readonly routingMode?: 'strict' | 'best-effort' | 'skip';
+  private readonly defaultErpnextAdminPassword?: string;
   private timer: ReturnType<typeof setInterval> | null = null;
   private processing = false;
 
@@ -45,6 +58,11 @@ export class ProvisioningWorker {
     this.encryptionKey = options.encryptionKey;
     this.lockTimeoutMs = options.lockTimeoutMs ?? 15 * 60_000;
     this.pollIntervalMs = options.pollIntervalMs ?? 600;
+    this.bench = options.bench;
+    this.domainIngress = options.domainIngress;
+    this.health = options.health;
+    this.routingMode = options.routingMode;
+    this.defaultErpnextAdminPassword = options.defaultErpnextAdminPassword;
     this.registry = new JobHandlerRegistry();
     this.registerDefaultHandlers();
   }
@@ -115,6 +133,11 @@ export class ProvisioningWorker {
         uow: this.uow,
         eventBus: this.eventBus,
         encryptionKey: this.encryptionKey,
+        bench: this.bench,
+        domainIngress: this.domainIngress,
+        health: this.health,
+        routingMode: this.routingMode,
+        defaultErpnextAdminPassword: this.defaultErpnextAdminPassword,
         sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
         isCancelled: async (jobId) => {
           const latest = await this.uow.jobs.findById(jobId);

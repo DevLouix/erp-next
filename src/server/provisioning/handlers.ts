@@ -1,6 +1,19 @@
 import type { Instance, ProvisioningJob, SiteBackupPart } from '../../shared/types.js';
 import { decryptCredential } from '../core/crypto.js';
+import { renderFrappeWebsitePage } from '../websites/renderer.js';
 import type { JobExecutionContext, JobHandler } from './jobHandler.js';
+
+async function resolveAdminPassword(instance: Instance, ctx: JobExecutionContext): Promise<string> {
+  const creds = await ctx.uow.instances.findCredentials(instance.id);
+  const cipher = creds?.adminPasswordCiphertext ?? creds?.pendingAdminPasswordCiphertext;
+  if (cipher) {
+    return decryptCredential(cipher, ctx.encryptionKey);
+  }
+  if (ctx.defaultErpnextAdminPassword) {
+    return ctx.defaultErpnextAdminPassword;
+  }
+  throw new Error(`No Administrator credential available for ${instance.siteName}`);
+}
 
 export class ProvisionInstanceHandler implements JobHandler {
   readonly type = 'provision' as const;
@@ -8,27 +21,78 @@ export class ProvisionInstanceHandler implements JobHandler {
   async execute(job: ProvisioningJob, instance: Instance, ctx: JobExecutionContext): Promise<void> {
     if (instance.status === 'ready') return;
 
-    const steps: Array<{ status: 'provisioning' | 'installing' | 'configuring'; delayMs: number }> = [
-      { status: 'provisioning', delayMs: 900 },
-      { status: 'installing', delayMs: 1100 },
-      { status: 'configuring', delayMs: 800 },
-    ];
-
-    for (const step of steps) {
+    if (!ctx.bench) {
+      const steps: Array<{ status: 'provisioning' | 'installing' | 'configuring'; delayMs: number }> = [
+        { status: 'provisioning', delayMs: 900 },
+        { status: 'installing', delayMs: 1100 },
+        { status: 'configuring', delayMs: 800 },
+      ];
+      for (const step of steps) {
+        if (await ctx.isCancelled(job.id)) return;
+        await ctx.uow.instances.update(instance.id, { status: step.status, errorMessage: null });
+        await ctx.eventBus.emit({
+          type: 'instance.status_changed',
+          module: 'provisioning',
+          targetType: 'instance',
+          targetId: instance.id,
+          summary: `${instance.companyName} moved to ${step.status}`,
+          metadata: { status: step.status, hostname: instance.hostname, attempt: job.attempts },
+        });
+        await ctx.sleep(step.delayMs);
+      }
       if (await ctx.isCancelled(job.id)) return;
-      await ctx.uow.instances.update(instance.id, { status: step.status, errorMessage: null });
+      await ctx.uow.instances.update(instance.id, { status: 'ready', errorMessage: null });
       await ctx.eventBus.emit({
         type: 'instance.status_changed',
         module: 'provisioning',
         targetType: 'instance',
         targetId: instance.id,
-        summary: `${instance.companyName} moved to ${step.status}`,
-        metadata: { status: step.status, hostname: instance.hostname, attempt: job.attempts },
+        summary: `${instance.companyName} is ready at ${instance.hostname}`,
+        metadata: { status: 'ready', hostname: instance.hostname, attempts: job.attempts },
       });
-      await ctx.sleep(step.delayMs);
+      return;
     }
 
+    // Production Frappe Bench provisioning path
+    const adminPassword = await resolveAdminPassword(instance, ctx);
+
+    await ctx.uow.instances.update(instance.id, { status: 'provisioning', errorMessage: null });
+    await ctx.eventBus.emit({
+      type: 'instance.status_changed',
+      module: 'provisioning',
+      targetType: 'instance',
+      targetId: instance.id,
+      summary: `Creating Frappe site ${instance.siteName} on Bench`,
+      metadata: { status: 'provisioning', siteName: instance.siteName },
+    });
+
+    if (job.cleanupBeforeRun) {
+      await ctx.bench.dropSiteIfExists(instance.siteName);
+    }
+    await ctx.bench.newSite(instance.siteName, adminPassword);
     if (await ctx.isCancelled(job.id)) return;
+
+    await ctx.uow.instances.update(instance.id, { status: 'installing', errorMessage: null });
+    await ctx.bench.ensureAppInstalled(instance.siteName, 'erpnext');
+    for (const appId of instance.installedApps) {
+      if (appId !== 'erpnext') {
+        await ctx.bench.ensureAppInstalled(instance.siteName, appId);
+      }
+    }
+    if (await ctx.isCancelled(job.id)) return;
+
+    await ctx.uow.instances.update(instance.id, { status: 'configuring', errorMessage: null });
+    await ctx.bench.setHostname(instance.siteName, instance.hostname);
+    if (ctx.routingMode && ctx.routingMode !== 'skip') {
+      try {
+        await ctx.bench.configureRouting();
+      } catch (err) {
+        if (ctx.routingMode === 'strict') throw err;
+      }
+    }
+    if (ctx.health) {
+      await ctx.health.waitForHealthy(instance.hostname);
+    }
 
     await ctx.uow.instances.update(instance.id, { status: 'ready', errorMessage: null });
     await ctx.eventBus.emit({
@@ -36,8 +100,8 @@ export class ProvisionInstanceHandler implements JobHandler {
       module: 'provisioning',
       targetType: 'instance',
       targetId: instance.id,
-      summary: `${instance.companyName} is ready at ${instance.hostname}`,
-      metadata: { status: 'ready', hostname: instance.hostname, attempts: job.attempts },
+      summary: `${instance.companyName} is live at https://${instance.hostname}`,
+      metadata: { status: 'ready', hostname: instance.hostname, mode: 'frappe-bench' },
     });
   }
 }
@@ -47,7 +111,9 @@ export class DeleteInstanceHandler implements JobHandler {
 
   async execute(job: ProvisioningJob, instance: Instance, ctx: JobExecutionContext): Promise<void> {
     await ctx.uow.instances.update(instance.id, { status: 'deleting', errorMessage: null });
-    await ctx.sleep(700);
+    if (!ctx.bench) {
+      await ctx.sleep(700);
+    }
     if (await ctx.isCancelled(job.id)) return;
 
     const existingBackups = await ctx.uow.backups.listSiteBackupsBySiteName(instance.siteName);
@@ -57,11 +123,27 @@ export class DeleteInstanceHandler implements JobHandler {
         hostname: instance.hostname,
         createdByUserId: instance.ownerUserId,
       });
-      await ctx.uow.backups.updateSiteBackup(archive.id, {
-        status: 'completed',
-        parts: buildBackupParts(instance.siteName),
-        completedAt: new Date().toISOString(),
-      });
+      if (ctx.bench) {
+        const parts = await ctx.bench.backupSite(instance.siteName);
+        await ctx.uow.backups.updateSiteBackup(archive.id, {
+          status: 'completed',
+          parts,
+          completedAt: new Date().toISOString(),
+        });
+      } else {
+        await ctx.uow.backups.updateSiteBackup(archive.id, {
+          status: 'completed',
+          parts: buildBackupParts(instance.siteName),
+          completedAt: new Date().toISOString(),
+        });
+      }
+    }
+
+    if (ctx.bench) {
+      if (instance.customDomain && ctx.domainIngress) {
+        await ctx.domainIngress.remove(instance.customDomain).catch(() => undefined);
+      }
+      await ctx.bench.dropSiteIfExists(instance.siteName);
     }
 
     await ctx.uow.instances.delete(instance.id);
@@ -82,11 +164,47 @@ export class BackupSiteHandler implements JobHandler {
   async execute(job: ProvisioningJob, instance: Instance, ctx: JobExecutionContext): Promise<void> {
     if (!job.siteBackupId) throw new Error('Missing siteBackupId on backup job');
     await ctx.uow.backups.updateSiteBackup(job.siteBackupId, { status: 'running' });
-    await ctx.sleep(900);
-    if (await ctx.isCancelled(job.id)) return;
 
+    if (!ctx.bench) {
+      await ctx.sleep(900);
+      if (await ctx.isCancelled(job.id)) return;
+      const settings = await ctx.uow.backups.getSiteBackupSettings();
+      const parts = buildBackupParts(instance.siteName, Boolean(settings.s3Bucket));
+      await ctx.uow.backups.updateSiteBackup(job.siteBackupId, {
+        status: 'completed',
+        parts,
+        completedAt: new Date().toISOString(),
+      });
+      await ctx.eventBus.emit({
+        type: 'backup.completed',
+        module: 'backups',
+        targetType: 'site_backup',
+        targetId: job.siteBackupId,
+        summary: `Full site backup completed for ${instance.siteName}`,
+        metadata: {
+          siteName: instance.siteName,
+          partsCount: parts.length,
+          s3Synced: Boolean(settings.s3Bucket),
+        },
+      });
+      return;
+    }
+
+    let parts = await ctx.bench.backupSite(instance.siteName);
     const settings = await ctx.uow.backups.getSiteBackupSettings();
-    const parts = buildBackupParts(instance.siteName, Boolean(settings.s3Bucket));
+    const creds = await ctx.uow.backups.getSiteBackupCredentials();
+    if (settings.s3Endpoint && settings.s3Bucket && settings.s3Region && creds) {
+      const accessKeyId = decryptCredential(creds.accessKeyCiphertext, ctx.encryptionKey);
+      const secretAccessKey = decryptCredential(creds.secretKeyCiphertext, ctx.encryptionKey);
+      parts = await ctx.bench.uploadBackup(
+        instance.siteName,
+        job.siteBackupId,
+        parts,
+        settings,
+        { accessKeyId, secretAccessKey },
+      );
+    }
+
     await ctx.uow.backups.updateSiteBackup(job.siteBackupId, {
       status: 'completed',
       parts,
@@ -123,14 +241,54 @@ export class RestoreSiteHandler implements JobHandler {
       hostname: instance.hostname,
       createdByUserId: instance.ownerUserId,
     });
-    await ctx.sleep(800);
-    if (await ctx.isCancelled(job.id)) return;
 
+    if (!ctx.bench) {
+      await ctx.sleep(800);
+      if (await ctx.isCancelled(job.id)) return;
+      await ctx.uow.backups.updateSiteBackup(rollback.id, {
+        status: 'completed',
+        parts: buildBackupParts(instance.siteName),
+        completedAt: new Date().toISOString(),
+      });
+      await ctx.eventBus.emit({
+        type: 'backup.restored',
+        module: 'backups',
+        targetType: 'instance',
+        targetId: instance.id,
+        summary: `Restored ${instance.siteName} from backup ${source.id} with safety rollback ${rollback.id}`,
+        metadata: { backupId: source.id, rollbackBackupId: rollback.id },
+      });
+      return;
+    }
+
+    const rollbackParts = await ctx.bench.backupSite(instance.siteName);
     await ctx.uow.backups.updateSiteBackup(rollback.id, {
       status: 'completed',
-      parts: buildBackupParts(instance.siteName),
+      parts: rollbackParts,
       completedAt: new Date().toISOString(),
     });
+
+    const settings = await ctx.uow.backups.getSiteBackupSettings();
+    const creds = await ctx.uow.backups.getSiteBackupCredentials();
+    const s3Creds = creds
+      ? {
+          accessKeyId: decryptCredential(creds.accessKeyCiphertext, ctx.encryptionKey),
+          secretAccessKey: decryptCredential(creds.secretKeyCiphertext, ctx.encryptionKey),
+        }
+      : null;
+
+    const adminPassword = await resolveAdminPassword(instance, ctx);
+    await ctx.bench.restoreSite(
+      instance.siteName,
+      source.id,
+      source.parts,
+      adminPassword,
+      settings,
+      s3Creds,
+    );
+    if (ctx.health) {
+      await ctx.health.waitForHealthy(instance.hostname);
+    }
 
     await ctx.eventBus.emit({
       type: 'backup.restored',
@@ -150,8 +308,12 @@ export class RotateCredentialsHandler implements JobHandler {
     const creds = await ctx.uow.instances.findCredentials(instance.id);
     if (!creds?.pendingAdminPasswordCiphertext) return;
 
-    decryptCredential(creds.pendingAdminPasswordCiphertext, ctx.encryptionKey);
-    await ctx.sleep(600);
+    const nextPassword = decryptCredential(creds.pendingAdminPasswordCiphertext, ctx.encryptionKey);
+    if (ctx.bench) {
+      await ctx.bench.setAdminPassword(instance.siteName, nextPassword);
+    } else {
+      await ctx.sleep(600);
+    }
     if (await ctx.isCancelled(job.id)) return;
 
     await ctx.uow.instances.update(instance.id, {
@@ -174,10 +336,19 @@ export class ConfigureDomainHandler implements JobHandler {
   readonly type = 'domain' as const;
 
   async execute(job: ProvisioningJob, instance: Instance, ctx: JobExecutionContext): Promise<void> {
-    await ctx.sleep(600);
+    if (!ctx.bench) {
+      await ctx.sleep(600);
+    }
     if (await ctx.isCancelled(job.id)) return;
 
     if (instance.customDomainStatus === 'removing') {
+      if (ctx.bench && instance.customDomain) {
+        await ctx.bench.removeDomain(instance.siteName, instance.customDomain).catch(() => undefined);
+        if (ctx.domainIngress) {
+          await ctx.domainIngress.remove(instance.customDomain).catch(() => undefined);
+        }
+        await ctx.bench.setHostname(instance.siteName, instance.hostname);
+      }
       await ctx.uow.instances.update(instance.id, {
         customDomain: null,
         customDomainVerificationToken: null,
@@ -195,6 +366,17 @@ export class ConfigureDomainHandler implements JobHandler {
         metadata: { hostname: instance.hostname },
       });
       return;
+    }
+
+    if (ctx.bench && instance.customDomain) {
+      await ctx.bench.addDomain(instance.siteName, instance.customDomain);
+      await ctx.bench.setHostname(instance.siteName, instance.customDomain);
+      if (ctx.domainIngress) {
+        await ctx.domainIngress.configure(instance.customDomain, 'erp');
+      }
+      if (ctx.health) {
+        await ctx.health.waitForHealthy(instance.customDomain);
+      }
     }
 
     await ctx.uow.instances.update(instance.id, {
@@ -221,7 +403,15 @@ export class WebsiteProvisionHandler implements JobHandler {
     if (!website) return;
 
     await ctx.uow.websites.update(website.id, { siteStatus: 'provisioning', siteError: null });
-    await ctx.sleep(750);
+    if (ctx.bench) {
+      const adminPassword = await resolveAdminPassword(instance, ctx);
+      await ctx.bench.ensureWebsiteSite(website.siteName, website.hostname, adminPassword);
+      if (ctx.health) {
+        await ctx.health.waitForHealthy(website.hostname);
+      }
+    } else {
+      await ctx.sleep(750);
+    }
     if (await ctx.isCancelled(job.id)) return;
 
     await ctx.uow.websites.update(website.id, { siteStatus: 'ready', siteError: null });
@@ -243,7 +433,17 @@ export class WebsitePublishHandler implements JobHandler {
     const website = await ctx.uow.websites.findByInstanceId(instance.id);
     if (!website) return;
 
-    await ctx.sleep(650);
+    if (ctx.bench) {
+      const renderedPages = website.pages.map((page) =>
+        renderFrappeWebsitePage(website, page, website.customDomain ?? website.hostname),
+      );
+      await ctx.bench.publishWebsite(website.siteName, renderedPages);
+      if (ctx.health && renderedPages.length > 0) {
+        await ctx.health.waitForWebsitePage(website.hostname, renderedPages[0]!.slug);
+      }
+    } else {
+      await ctx.sleep(650);
+    }
     if (await ctx.isCancelled(job.id)) return;
 
     const updated = await ctx.uow.websites.update(website.id, {
@@ -269,10 +469,19 @@ export class WebsiteDomainHandler implements JobHandler {
     const website = await ctx.uow.websites.findByInstanceId(instance.id);
     if (!website) return;
 
-    await ctx.sleep(500);
+    if (!ctx.bench) {
+      await ctx.sleep(500);
+    }
     if (await ctx.isCancelled(job.id)) return;
 
     if (website.customDomainStatus === 'removing') {
+      if (ctx.bench && website.customDomain) {
+        await ctx.bench.removeDomain(website.siteName, website.customDomain).catch(() => undefined);
+        if (ctx.domainIngress) {
+          await ctx.domainIngress.remove(website.customDomain).catch(() => undefined);
+        }
+        await ctx.bench.setHostname(website.siteName, website.hostname);
+      }
       await ctx.uow.websites.update(website.id, {
         customDomain: null,
         customDomainVerificationToken: null,
@@ -282,6 +491,13 @@ export class WebsiteDomainHandler implements JobHandler {
         customDomainError: null,
       });
     } else {
+      if (ctx.bench && website.customDomain) {
+        await ctx.bench.addDomain(website.siteName, website.customDomain);
+        await ctx.bench.setHostname(website.siteName, website.customDomain);
+        if (ctx.domainIngress) {
+          await ctx.domainIngress.configure(website.customDomain, 'website');
+        }
+      }
       await ctx.uow.websites.update(website.id, {
         customDomainStatus: 'active',
         customDomainVerifiedAt: new Date().toISOString(),
@@ -306,15 +522,24 @@ export class WebsiteDomainAliasHandler implements JobHandler {
     const website = await ctx.uow.websites.findByInstanceId(instance.id);
     if (!website || !job.aliasId) return;
 
-    await ctx.sleep(450);
+    if (!ctx.bench) {
+      await ctx.sleep(450);
+    }
     if (await ctx.isCancelled(job.id)) return;
 
     const alias = website.domainAliases.find((a) => a.id === job.aliasId);
     if (!alias) return;
 
     if (alias.status === 'removing') {
+      if (ctx.domainIngress) {
+        await ctx.domainIngress.remove(alias.domain).catch(() => undefined);
+      }
       await ctx.uow.websites.removeAlias(website.id, alias.id);
     } else {
+      const primaryDomain = website.customDomain ?? website.hostname;
+      if (ctx.domainIngress?.configureWebsiteAlias) {
+        await ctx.domainIngress.configureWebsiteAlias(alias.domain, primaryDomain);
+      }
       await ctx.uow.websites.updateAlias(alias.id, {
         status: 'active',
         verifiedAt: new Date().toISOString(),
@@ -338,7 +563,11 @@ export class InstallAppHandler implements JobHandler {
 
   async execute(job: ProvisioningJob, instance: Instance, ctx: JobExecutionContext): Promise<void> {
     if (!job.appId) throw new Error('Missing appId on install-app job');
-    await ctx.sleep(850);
+    if (ctx.bench) {
+      await ctx.bench.ensureAppInstalled(instance.siteName, job.appId);
+    } else {
+      await ctx.sleep(850);
+    }
     if (await ctx.isCancelled(job.id)) return;
 
     const latest = await ctx.uow.instances.findById(instance.id);

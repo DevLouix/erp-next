@@ -2,10 +2,14 @@ import 'dotenv/config';
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createTruemoiAuthRouter } from './src/server/auth/truemoiAuth.js';
+import { loadRuntimeConfig } from './src/server/config/runtimeConfig.js';
 import { DomainEventBus } from './src/server/core/eventBus.js';
-import { createApiRouter } from './src/server/http/apiRouter.js';
+import { createApiRouter, type RuntimeCapabilities } from './src/server/http/apiRouter.js';
 import { ProvisioningWorker } from './src/server/provisioning/worker.js';
+import type { UnitOfWork } from './src/server/repositories/interfaces.js';
 import { MemoryUnitOfWork } from './src/server/repositories/memoryUnitOfWork.js';
+import { PrismaUnitOfWork } from './src/server/repositories/prismaUnitOfWork.js';
 import { AdminService } from './src/server/services/adminService.js';
 import { BackupService } from './src/server/services/backupService.js';
 import { InstanceService } from './src/server/services/instanceService.js';
@@ -15,29 +19,53 @@ import { WebsiteService } from './src/server/services/websiteService.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = Number.parseInt(process.env.PORT ?? '3000', 10);
-const BASE_DOMAIN = process.env.PROVISIONING_BASE_DOMAIN ?? 'apps.erp-control.io';
-const ENCRYPTION_KEY =
-  process.env.BACKUP_CREDENTIALS_ENCRYPTION_KEY ??
-  'erp-next-unified-control-plane-vault-key-2026';
-
 async function startServer(): Promise<void> {
+  const config = loadRuntimeConfig();
   const eventBus = new DomainEventBus();
-  const uow = new MemoryUnitOfWork(BASE_DOMAIN, ENCRYPTION_KEY);
+
+  let uow: UnitOfWork;
+  if (config.persistenceMode === 'prisma') {
+    uow = await PrismaUnitOfWork.create(config.DATABASE_URL);
+    const existingUsers = await uow.users.list();
+    if (existingUsers.length === 0 && config.authMode === 'operator-session') {
+      const bootstrapEmail = config.ADMIN_EMAILS[0] ?? 'admin@erp-control.io';
+      await uow.users.upsertFromImport({
+        id: 'usr_admin_1',
+        oauthSubject: 'bootstrap-admin',
+        email: bootstrapEmail,
+        name: 'Platform Administrator',
+        role: 'admin',
+        disabled: false,
+      });
+    }
+  } else {
+    uow = new MemoryUnitOfWork(
+      config.PROVISIONING_BASE_DOMAIN,
+      config.BACKUP_CREDENTIALS_ENCRYPTION_KEY,
+    );
+  }
+
+  const capabilities: RuntimeCapabilities = {
+    persistenceMode: config.persistenceMode,
+    provisioningMode: config.provisioningMode,
+    ingressMode: config.ingressMode,
+    authMode: config.authMode,
+  };
 
   const instanceService = new InstanceService(uow, eventBus, {
-    baseDomain: BASE_DOMAIN,
-    encryptionKey: ENCRYPTION_KEY,
-    maxAttempts: 5,
+    baseDomain: config.PROVISIONING_BASE_DOMAIN,
+    encryptionKey: config.BACKUP_CREDENTIALS_ENCRYPTION_KEY,
+    maxAttempts: config.PROVISION_MAX_ATTEMPTS,
+    verifyDns: config.provisioningMode === 'frappe-bench',
   });
   const websiteService = new WebsiteService(uow, instanceService, eventBus, {
-    baseDomain: BASE_DOMAIN,
-    maxAttempts: 5,
+    baseDomain: config.PROVISIONING_BASE_DOMAIN,
+    maxAttempts: config.PROVISION_MAX_ATTEMPTS,
   });
   const backupService = new BackupService(uow, instanceService, eventBus, {
-    encryptionKey: ENCRYPTION_KEY,
-    baseDomain: BASE_DOMAIN,
-    maxAttempts: 5,
+    encryptionKey: config.BACKUP_CREDENTIALS_ENCRYPTION_KEY,
+    baseDomain: config.PROVISIONING_BASE_DOMAIN,
+    maxAttempts: config.PROVISION_MAX_ATTEMPTS,
   });
   const adminService = new AdminService(uow, instanceService, eventBus);
   adminService.registerAuditSubscriber();
@@ -48,12 +76,27 @@ async function startServer(): Promise<void> {
   const worker = new ProvisioningWorker({
     uow,
     eventBus,
-    encryptionKey: ENCRYPTION_KEY,
-    pollIntervalMs: 500,
+    encryptionKey: config.BACKUP_CREDENTIALS_ENCRYPTION_KEY,
+    lockTimeoutMs: config.PROVISION_LOCK_TIMEOUT_MS,
+    pollIntervalMs: config.WORKER_POLL_INTERVAL_MS,
   });
-  worker.start();
+
+  // In standalone/memory mode, run the embedded worker inside the API server.
+  // In PostgreSQL mode, the dedicated `platform-worker` container owns Frappe Bench jobs
+  // unless EMBEDDED_WORKER=true is explicitly set.
+  if (config.persistenceMode === 'memory' || process.env.EMBEDDED_WORKER === 'true') {
+    worker.start();
+  }
 
   const app = express();
+
+  let resolveSessionUser: ((req: express.Request) => Promise<import('./src/shared/types.js').User | null>) | undefined;
+  if (config.authMode === 'truemoi-oauth') {
+    const auth = createTruemoiAuthRouter(config, uow);
+    app.use('/auth', auth.router);
+    resolveSessionUser = auth.resolveSessionUser;
+  }
+
   app.use(
     '/api',
     createApiRouter({
@@ -65,11 +108,13 @@ async function startServer(): Promise<void> {
       backupService,
       adminService,
       webhookService,
-      baseDomain: BASE_DOMAIN,
+      baseDomain: config.PROVISIONING_BASE_DOMAIN,
+      capabilities,
+      resolveSessionUser,
     }),
   );
 
-  if (process.env.NODE_ENV === 'production') {
+  if (config.isProduction || config.SERVE_STATIC) {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
@@ -84,9 +129,15 @@ async function startServer(): Promise<void> {
     app.use(vite.middlewares);
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`ERPNext Control Plane listening on http://0.0.0.0:${PORT}`);
+  app.listen(config.PORT, '0.0.0.0', () => {
+    console.log(
+      `ERPNext Control Plane listening on http://0.0.0.0:${config.PORT} ` +
+        `[db=${capabilities.persistenceMode}, provisioning=${capabilities.provisioningMode}, auth=${capabilities.authMode}]`,
+    );
   });
 }
 
-void startServer();
+void startServer().catch((err) => {
+  console.error('Fatal server startup error:', err instanceof Error ? err.message : err);
+  process.exit(1);
+});

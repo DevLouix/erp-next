@@ -46,6 +46,8 @@ model Instance {
   idempotencyKey String? @map("idempotency_key")
   adminPasswordCiphertext String? @map("admin_password_ciphertext")
   pendingAdminPasswordCiphertext String? @map("pending_admin_password_ciphertext")
+  installedApps Json @default("[\"erpnext\"]") @map("installed_apps")
+  resources     Json @default("{\"tier\":\"starter\",\"workers\":2,\"maxConnections\":50,\"storageQuotaGb\":25,\"storageUsedGb\":3.2}")
   createdAt    DateTime @default(now()) @map("created_at")
   updatedAt    DateTime @updatedAt @map("updated_at")
 
@@ -64,6 +66,8 @@ model ProvisioningJob {
   type        String    @default("provision")
   siteBackupId String?  @map("site_backup_id")
   rollbackSiteBackupId String? @map("rollback_site_backup_id")
+  aliasId              String? @map("alias_id")
+  appId                String? @map("app_id")
   status      String    @default("queued")
   attempts    Int       @default(0)
   maxAttempts Int       @default(5) @map("max_attempts")
@@ -212,4 +216,19 @@ model BackupSnapshot {
 
   @@index([createdAt])
   @@map("backup_snapshots")
+}
+
+model Webhook {
+  id              String    @id @default(cuid())
+  name            String
+  url             String
+  events          Json      @default("[]")
+  active          Boolean   @default(true)
+  signingSecret   String    @map("signing_secret")
+  deliveryCount   Int       @default(0) @map("delivery_count")
+  lastDeliveredAt DateTime? @map("last_delivered_at")
+  lastStatusCode  Int?      @map("last_status_code")
+  createdAt       DateTime  @default(now()) @map("created_at")
+
+  @@map("webhooks")
 }

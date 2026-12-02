@@ -5,11 +5,15 @@ import { fileURLToPath } from 'node:url';
 import { createTruemoiAuthRouter } from './src/server/auth/truemoiAuth.js';
 import { loadRuntimeConfig } from './src/server/config/runtimeConfig.js';
 import { DomainEventBus } from './src/server/core/eventBus.js';
+import {
+  connectPrismaWithRetry,
+  installProcessSafetyHandlers,
+  retryWithBackoff,
+} from './src/server/core/resilience.js';
 import { createApiRouter, type RuntimeCapabilities } from './src/server/http/apiRouter.js';
 import { ProvisioningWorker } from './src/server/provisioning/worker.js';
 import type { UnitOfWork } from './src/server/repositories/interfaces.js';
 import { MemoryUnitOfWork } from './src/server/repositories/memoryUnitOfWork.js';
-import { PrismaUnitOfWork } from './src/server/repositories/prismaUnitOfWork.js';
 import { AdminService } from './src/server/services/adminService.js';
 import { BackupService } from './src/server/services/backupService.js';
 import { InstanceService } from './src/server/services/instanceService.js';
@@ -21,24 +25,30 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 async function startServer(): Promise<void> {
+  installProcessSafetyHandlers('api');
   const config = loadRuntimeConfig();
   const eventBus = new DomainEventBus();
 
   let uow: UnitOfWork;
+  let disconnect: (() => Promise<void>) | undefined;
   if (config.persistenceMode === 'prisma') {
-    uow = await PrismaUnitOfWork.create(config.DATABASE_URL);
-    const existingUsers = await uow.users.list();
-    if (existingUsers.length === 0 && config.authMode === 'operator-session') {
-      const bootstrapEmail = config.ADMIN_EMAILS[0] ?? 'admin@erp-control.io';
-      await uow.users.upsertFromImport({
-        id: 'usr_admin_1',
-        oauthSubject: 'bootstrap-admin',
-        email: bootstrapEmail,
-        name: 'Platform Administrator',
-        role: 'admin',
-        disabled: false,
-      });
-    }
+    const prismaUow = await connectPrismaWithRetry(config.DATABASE_URL);
+    uow = prismaUow;
+    disconnect = () => prismaUow.disconnect();
+    await retryWithBackoff('bootstrap-admin check', async () => {
+      const existingUsers = await uow.users.list();
+      if (existingUsers.length === 0 && config.authMode === 'operator-session') {
+        const bootstrapEmail = config.ADMIN_EMAILS[0] ?? 'admin@erp-control.io';
+        await uow.users.upsertFromImport({
+          id: 'usr_admin_1',
+          oauthSubject: 'bootstrap-admin',
+          email: bootstrapEmail,
+          name: 'Platform Administrator',
+          role: 'admin',
+          disabled: false,
+        });
+      }
+    });
   } else {
     uow = new MemoryUnitOfWork(
       config.PROVISIONING_BASE_DOMAIN,
@@ -142,12 +152,25 @@ async function startServer(): Promise<void> {
     app.use(vite.middlewares);
   }
 
-  app.listen(config.PORT, '0.0.0.0', () => {
+  const server = app.listen(config.PORT, '0.0.0.0', () => {
     console.log(
       `ERPNext Control Plane listening on http://0.0.0.0:${config.PORT} ` +
         `[db=${capabilities.persistenceMode}, provisioning=${capabilities.provisioningMode}, auth=${capabilities.authMode}]`,
     );
   });
+
+  const shutdown = (signal: string) => {
+    console.log(`Shutting down API server (${signal})`);
+    worker.stop();
+    server.close(() => {
+      void (disconnect ? disconnect().catch(() => undefined) : Promise.resolve()).finally(() => {
+        process.exit(0);
+      });
+    });
+    setTimeout(() => process.exit(0), 5_000).unref();
+  };
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.once('SIGINT', () => shutdown('SIGINT'));
 }
 
 void startServer().catch((err) => {

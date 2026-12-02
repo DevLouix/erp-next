@@ -24,4 +24,4 @@ ENV SERVE_STATIC=true
 EXPOSE 3000
 
 # Apply migrations before serving so a fresh database is always ready.
-CMD ["sh", "-c", "pnpm prisma:deploy && pnpm start"]
+CMD ["sh", "-c", "until pnpm prisma:deploy; do echo 'Waiting for database migrations...'; sleep 3; done && exec pnpm start"]

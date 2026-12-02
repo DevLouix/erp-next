@@ -1,26 +1,33 @@
 import 'dotenv/config';
+import { join } from 'node:path';
 import { loadRuntimeConfig } from './server/config/runtimeConfig.js';
 import { DomainEventBus } from './server/core/eventBus.js';
+import {
+  connectPrismaWithRetry,
+  installProcessSafetyHandlers,
+  waitForFileReady,
+} from './server/core/resilience.js';
 import { BenchClient } from './server/provisioning/bench.js';
 import { ExecFileRunner } from './server/provisioning/commands.js';
 import { TraefikFileIngress } from './server/provisioning/domainIngress.js';
 import { waitForHealthy, waitForWebsitePage } from './server/provisioning/health.js';
+import { runSelfHealingPass } from './server/provisioning/selfHeal.js';
 import { ProvisioningWorker } from './server/provisioning/worker.js';
 import type { UnitOfWork } from './server/repositories/interfaces.js';
 import { MemoryUnitOfWork } from './server/repositories/memoryUnitOfWork.js';
-import { PrismaUnitOfWork } from './server/repositories/prismaUnitOfWork.js';
 import { AdminService } from './server/services/adminService.js';
 import { InstanceService } from './server/services/instanceService.js';
 import { WebhookService } from './server/services/webhookService.js';
 
 async function main(): Promise<void> {
+  installProcessSafetyHandlers('worker');
   const config = loadRuntimeConfig();
   const eventBus = new DomainEventBus();
 
   let uow: UnitOfWork;
   let disconnect: (() => Promise<void>) | undefined;
   if (config.persistenceMode === 'prisma') {
-    const prismaUow = await PrismaUnitOfWork.create(config.DATABASE_URL);
+    const prismaUow = await connectPrismaWithRetry(config.DATABASE_URL);
     uow = prismaUow;
     disconnect = () => prismaUow.disconnect();
   } else {
@@ -28,6 +35,10 @@ async function main(): Promise<void> {
       config.PROVISIONING_BASE_DOMAIN,
       config.BACKUP_CREDENTIALS_ENCRYPTION_KEY,
     );
+  }
+
+  if (config.provisioningMode === 'frappe-bench') {
+    await waitForFileReady(join(config.BENCH_PATH, 'sites', 'common_site_config.json'), 60_000);
   }
 
   const instanceService = new InstanceService(uow, eventBus, {
@@ -43,7 +54,9 @@ async function main(): Promise<void> {
   webhookService.registerSubscriber();
 
   const bench =
-    config.provisioningMode === 'frappe-bench' && config.MARIADB_ROOT_PASSWORD && config.ERPNEXT_ADMIN_PASSWORD
+    config.provisioningMode === 'frappe-bench' &&
+    config.MARIADB_ROOT_PASSWORD &&
+    config.ERPNEXT_ADMIN_PASSWORD
       ? new BenchClient(new ExecFileRunner(), {
           benchBin: config.BENCH_BIN,
           benchPath: config.BENCH_PATH,
@@ -97,139 +110,37 @@ async function main(): Promise<void> {
     defaultErpnextAdminPassword: config.ERPNEXT_ADMIN_PASSWORD,
   });
 
-async function reconcileIngressAndSites(
-  uow: UnitOfWork,
-  bench?: BenchClient,
-  domainIngress?: TraefikFileIngress,
-): Promise<void> {
-  if (!bench && !domainIngress) return;
-  try {
-    const [instances, websites] = await Promise.all([
-      uow.instances.listAll(),
-      uow.websites.listAll(),
-    ]);
+  const healOpts = {
+    uow,
+    bench,
+    domainIngress,
+    maxAttempts: config.PROVISION_MAX_ATTEMPTS,
+    startupRecoveryAgeMs: 30_000,
+    routesDir: config.CUSTOM_DOMAIN_ROUTES_DIR,
+  };
 
-    for (const instance of instances) {
-      if (instance.status === 'deleting') continue;
-      if (instance.status === 'ready' && bench && instance.hostname !== instance.siteName) {
-        try {
-          if (await bench.hasSite(instance.siteName)) {
-            await bench.addDomain(instance.siteName, instance.hostname);
-          }
-        } catch (err) {
-          console.warn(`[reconcile] Failed to link hostname ${instance.hostname}:`, err);
-        }
-      }
-      if (
-        instance.customDomain &&
-        (instance.customDomainStatus === 'active' || instance.customDomainStatus === 'configuring')
-      ) {
-        if (bench) {
-          try {
-            if (await bench.hasSite(instance.siteName)) {
-              await bench.addDomain(instance.siteName, instance.customDomain);
-            }
-          } catch (err) {
-            console.warn(
-              `[reconcile] Failed linking ERP custom domain ${instance.customDomain} to Bench:`,
-              err,
-            );
-          }
-        }
-        try {
-          if (domainIngress) {
-            await domainIngress.configure(instance.customDomain, 'erp');
-          }
-          if (instance.customDomainStatus === 'configuring') {
-            await uow.instances.update(instance.id, {
-              customDomainStatus: 'active',
-              customDomainVerifiedAt: instance.customDomainVerifiedAt ?? new Date().toISOString(),
-              customDomainError: null,
-            });
-          }
-        } catch (err) {
-          console.warn(
-            `[reconcile] Failed writing ingress route for ERP custom domain ${instance.customDomain}:`,
-            err,
-          );
-        }
-      }
-    }
-
-    for (const website of websites) {
-      if (website.siteStatus === 'ready' && bench && website.hostname !== website.siteName) {
-        try {
-          if (await bench.hasSite(website.siteName)) {
-            await bench.addDomain(website.siteName, website.hostname);
-          }
-        } catch (err) {
-          console.warn(`[reconcile] Failed to link website host ${website.hostname}:`, err);
-        }
-      }
-      if (
-        website.customDomain &&
-        (website.customDomainStatus === 'active' || website.customDomainStatus === 'configuring')
-      ) {
-        if (bench) {
-          try {
-            if (await bench.hasSite(website.siteName)) {
-              await bench.addDomain(website.siteName, website.customDomain);
-            }
-          } catch (err) {
-            console.warn(
-              `[reconcile] Failed linking website custom domain ${website.customDomain} to Bench:`,
-              err,
-            );
-          }
-        }
-        try {
-          if (domainIngress) {
-            await domainIngress.configure(website.customDomain, 'website');
-          }
-          if (website.customDomainStatus === 'configuring') {
-            await uow.websites.update(website.id, {
-              customDomainStatus: 'active',
-              customDomainVerifiedAt: website.customDomainVerifiedAt ?? new Date().toISOString(),
-              customDomainError: null,
-            });
-          }
-        } catch (err) {
-          console.warn(
-            `[reconcile] Failed writing ingress route for website custom domain ${website.customDomain}:`,
-            err,
-          );
-        }
-      }
-      const primaryDomain = website.customDomain ?? website.hostname;
-      for (const alias of website.domainAliases) {
-        if (alias.status === 'active' || alias.status === 'configuring') {
-          try {
-            if (domainIngress) {
-              await domainIngress.configureWebsiteAlias(alias.domain, primaryDomain);
-            }
-            if (alias.status === 'configuring') {
-              await uow.websites.updateAlias(alias.id, {
-                status: 'active',
-                verifiedAt: alias.verifiedAt ?? new Date().toISOString(),
-                error: null,
-              });
-            }
-          } catch (err) {
-            console.warn(
-              `[reconcile] Failed reconciling website alias ${alias.domain}:`,
-              err,
-            );
-          }
-        }
-      }
-    }
-  } catch (err) {
-    console.warn('[reconcile] Startup ingress reconciliation encountered an error:', err);
+  const initialReport = await runSelfHealingPass(healOpts, true).catch((err) => {
+    console.warn('[self-heal] Startup pass encountered a non-fatal error:', err);
+    return null;
+  });
+  if (initialReport) {
+    console.log('[self-heal] Startup reconciliation:', initialReport);
   }
-}
 
-  await reconcileIngressAndSites(uow, bench, domainIngress);
   worker.start();
+  let healingInProgress = false;
+  const healTimer = setInterval(() => {
+    if (healingInProgress) return;
+    healingInProgress = true;
+    void runSelfHealingPass(healOpts, false)
+      .catch((err) => {
+        console.warn('[self-heal] Periodic pass failed:', err);
+      })
+      .finally(() => {
+        healingInProgress = false;
+      });
+  }, 60_000);
+
   console.log(
     `ERPNext Provisioning Worker started [db=${config.persistenceMode}, provisioning=${config.provisioningMode}, ingress=${config.ingressMode}]`,
   );
@@ -237,6 +148,7 @@ async function reconcileIngressAndSites(
   await new Promise<void>((resolve) => {
     const shutdown = (signal: string) => {
       console.log(`Stopping provisioning worker (${signal})`);
+      clearInterval(healTimer);
       worker.stop();
       resolve();
     };

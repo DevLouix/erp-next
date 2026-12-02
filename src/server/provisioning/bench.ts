@@ -369,7 +369,7 @@ export class BenchClient {
         'css',
         'modified',
       ],
-      limit_page_length: 200,
+      limit_page_length: 500,
     });
     const result = await this.bench([
       '--site',

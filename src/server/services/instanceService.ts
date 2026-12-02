@@ -187,6 +187,17 @@ export class InstanceService {
       throw new ValidationError('Custom domain cannot be inside the platform base domain');
     }
 
+    const [allInstances, existingWebsite] = await Promise.all([
+      this.uow.instances.listAll(),
+      this.uow.websites.findByCustomDomain(domain),
+    ]);
+    if (allInstances.some((other) => other.id !== instance.id && other.customDomain === domain)) {
+      throw new ValidationError(`Domain ${domain} is already attached to another workspace`);
+    }
+    if (existingWebsite) {
+      throw new ValidationError(`Domain ${domain} is already attached to a website`);
+    }
+
     const token = `erpnext-verify=${randomBytes(8).toString('hex')}`;
     const updated = await this.uow.instances.update(instance.id, {
       customDomain: domain,

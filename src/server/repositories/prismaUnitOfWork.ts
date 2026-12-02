@@ -54,7 +54,10 @@ import type {
 interface DynamicPrismaClient {
   $connect(): Promise<void>;
   $disconnect(): Promise<void>;
-  $transaction<T>(fn: (tx: any) => Promise<T>): Promise<T>;
+  $transaction<T>(
+    fn: (tx: any) => Promise<T>,
+    options?: { maxWait?: number; timeout?: number },
+  ): Promise<T>;
   user: any;
   instance: any;
   provisioningJob: any;
@@ -460,8 +463,8 @@ export class PrismaUnitOfWork implements UnitOfWork {
         return toJob(row);
       },
       claimNext: async (now) => {
-        return prisma.$transaction(async (tx) => {
-          const candidate = await tx.provisioningJob.findFirst({
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          const candidate = await prisma.provisioningJob.findFirst({
             where: {
               status: 'queued',
               nextRunAt: { lte: now },
@@ -469,16 +472,23 @@ export class PrismaUnitOfWork implements UnitOfWork {
             orderBy: { nextRunAt: 'asc' },
           });
           if (!candidate) return null;
-          const updated = await tx.provisioningJob.update({
-            where: { id: candidate.id },
+          const claimed = await prisma.provisioningJob.updateMany({
+            where: {
+              id: candidate.id,
+              status: 'queued',
+            },
             data: {
               status: 'running',
               attempts: { increment: 1 },
               lockedAt: now,
             },
           });
-          return toJob(updated);
-        });
+          if (claimed.count === 1) {
+            const updated = await prisma.provisioningJob.findUnique({ where: { id: candidate.id } });
+            return updated ? toJob(updated) : null;
+          }
+        }
+        return null;
       },
       recoverStale: async (now, lockTimeoutMs) => {
         const cutoff = new Date(now.getTime() - lockTimeoutMs);
@@ -889,21 +899,24 @@ export class PrismaUnitOfWork implements UnitOfWork {
         });
       },
       consumeOAuthTransaction: async (state, now) => {
-        return prisma.$transaction(async (tx) => {
-          const row = await tx.oAuthTransaction.findUnique({ where: { state } });
-          if (!row) return null;
-          await tx.oAuthTransaction.delete({ where: { state } });
-          const expiresAt = row.expiresAt instanceof Date ? row.expiresAt : new Date(row.expiresAt);
-          if (expiresAt.getTime() < now.getTime()) return null;
-          return {
-            state: String(row.state),
-            codeVerifier: String(row.codeVerifier),
-            nonce: String(row.nonce),
-            redirectUri: String(row.redirectUri),
-            createdAt: row.createdAt instanceof Date ? row.createdAt : new Date(row.createdAt),
-            expiresAt,
-          };
-        });
+        return prisma.$transaction(
+          async (tx) => {
+            const row = await tx.oAuthTransaction.findUnique({ where: { state } });
+            if (!row) return null;
+            await tx.oAuthTransaction.delete({ where: { state } });
+            const expiresAt = row.expiresAt instanceof Date ? row.expiresAt : new Date(row.expiresAt);
+            if (expiresAt.getTime() < now.getTime()) return null;
+            return {
+              state: String(row.state),
+              codeVerifier: String(row.codeVerifier),
+              nonce: String(row.nonce),
+              redirectUri: String(row.redirectUri),
+              createdAt: row.createdAt instanceof Date ? row.createdAt : new Date(row.createdAt),
+              expiresAt,
+            };
+          },
+          { maxWait: 10_000, timeout: 15_000 },
+        );
       },
       deleteExpiredOAuthTransactions: async (now) => {
         await prisma.oAuthTransaction.deleteMany({

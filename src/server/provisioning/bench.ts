@@ -234,10 +234,23 @@ export class BenchClient {
       ),
     ]);
 
+    const existingPages = await this.fetchFrappeWebPages(siteName).catch(() => []);
+    const existingNameByRoute = new Map<string, string>();
+    for (const fp of existingPages) {
+      const normalizedRoute = (fp.route ?? '')
+        .trim()
+        .toLowerCase()
+        .replace(/^\/+|\/+$/g, '');
+      const key = !normalizedRoute || normalizedRoute === 'index' ? 'home' : normalizedRoute;
+      if (key && fp.name && !existingNameByRoute.has(key)) {
+        existingNameByRoute.set(key, fp.name);
+      }
+    }
+
     const documents = [
       ...pages.map((page) => ({
         doctype: 'Web Page',
-        name: `platform-website-${page.slug}`,
+        name: existingNameByRoute.get(page.slug) ?? `platform-website-${page.slug}`,
         title: page.title,
         route: page.slug,
         published: publishedFlag,
@@ -255,7 +268,7 @@ export class BenchClient {
         ? [
             {
               doctype: 'Web Page',
-              name: 'platform-website-home',
+              name: existingNameByRoute.get('home') ?? 'platform-website-home',
               title: 'Website not published',
               route: 'home',
               published: publishedFlag,
@@ -274,10 +287,10 @@ export class BenchClient {
           ]
         : []),
       ...[...previousSlugs]
-        .filter((slug) => slug !== 'home' && !unique.has(slug))
+        .filter((slug) => slug !== 'home' && !unique.has(slug) && existingNameByRoute.has(slug))
         .map((slug) => ({
           doctype: 'Web Page',
-          name: `platform-website-${slug}`,
+          name: existingNameByRoute.get(slug)!,
           title: slug,
           route: slug,
           published: 0,

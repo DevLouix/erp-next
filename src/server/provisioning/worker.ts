@@ -86,7 +86,9 @@ export class ProvisioningWorker {
   start(): void {
     if (this.timer) return;
     this.timer = setInterval(() => {
-      void this.tick();
+      void this.tick().catch((err) => {
+        console.error('[worker] Unhandled tick error:', err);
+      });
     }, this.pollIntervalMs);
   }
 
@@ -106,8 +108,14 @@ export class ProvisioningWorker {
     this.processing = true;
     try {
       const now = new Date();
-      await this.uow.jobs.recoverStale(now, this.lockTimeoutMs);
-      const job = await this.uow.jobs.claimNext(now);
+      let job;
+      try {
+        await this.uow.jobs.recoverStale(now, this.lockTimeoutMs);
+        job = await this.uow.jobs.claimNext(now);
+      } catch (err) {
+        console.warn('[worker] Failed polling job queue (will retry next tick):', err);
+        return false;
+      }
       if (!job) return false;
 
       await this.eventBus.emit({

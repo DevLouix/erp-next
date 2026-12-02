@@ -586,8 +586,26 @@ export class WebsiteSyncHandler implements JobHandler {
           continue;
         }
 
-        // If a non-platform page in Frappe was edited more recently than our builder snapshot, reflect it back
-        if (!isPlatformManaged && parseFrappeModifiedMs(fp.modified) > websiteUpdatedMs) {
+        // If a Frappe Desk page differs from our rendered snapshot and was edited more recently (or never synced into builder), reflect it back
+        const existingRenderedHtml = renderFrappeWebsitePage(
+          website,
+          existing,
+          website.customDomain ?? website.hostname,
+        )
+          .html.replace(/\s+/g, ' ')
+          .trim();
+        const normalizedIncomingHtml = htmlContent.replace(/\s+/g, ' ').trim();
+        const isFirstNativeHomeImport =
+          !isPlatformManaged &&
+          !htmlContent.includes('data-website-page=') &&
+          !existing.blocks.some((b) => b.type === 'custom-content') &&
+          website.version <= 1;
+
+        if (
+          normalizedIncomingHtml !== existingRenderedHtml &&
+          ((!isPlatformManaged && parseFrappeModifiedMs(fp.modified) > websiteUpdatedMs) ||
+            isFirstNativeHomeImport)
+        ) {
           const updatedPage: WebsitePage = {
             ...existing,
             title: (fp.title || existing.title).slice(0, 80),
@@ -625,13 +643,20 @@ export class WebsiteSyncHandler implements JobHandler {
             console.warn(`Note: Could not push synced pages to ${website.siteName}:`, err);
           });
       }
-      if (instance.siteName && instance.siteName !== website.siteName) {
+      if (
+        instance.siteName &&
+        instance.siteName !== website.siteName &&
+        (await ctx.bench.hasSite(instance.siteName))
+      ) {
         await ctx.bench
           .publishWebsite(instance.siteName, renderedPages, { published: isPublished })
           .catch((err) => {
             console.warn(`Note: Could not push synced pages to ${instance.siteName}:`, err);
           });
       }
+
+      // Bump website.updatedAt past Frappe's modified timestamp so pushed pages don't loop back
+      await ctx.uow.websites.update(website.id, { siteError: null });
     } else {
       await ctx.sleep(450);
     }

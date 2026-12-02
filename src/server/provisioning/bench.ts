@@ -207,7 +207,7 @@ export class BenchClient {
         doctype: 'Website Settings',
         name: 'Website Settings',
         home_page: 'home',
-        hide_login: 1,
+        hide_login: 0,
       },
       ...pages.map((page) => ({
         doctype: 'Web Page',
@@ -264,25 +264,41 @@ export class BenchClient {
     const filesPath = join(sitePath, 'private', 'files');
     await mkdir(filesPath, { recursive: true, mode: 0o750 });
     const importPath = await mkdtemp(join(filesPath, '.platform-website-import-'));
+    const docJsonPath = join(importPath, 'website-documents.json');
     try {
-      await writeFile(join(importPath, 'website-documents.json'), JSON.stringify(documents), {
+      await writeFile(docJsonPath, JSON.stringify(documents), {
         encoding: 'utf8',
         mode: 0o600,
         flag: 'wx',
       });
-      const imported = await this.bench(['--site', siteName, 'import-doc', importPath]);
+      const imported = await this.bench(['--site', siteName, 'import-doc', docJsonPath]);
       this.assertOk(imported, `Publishing native Frappe pages for ${siteName}`);
       await this.bench(['--site', siteName, 'clear-website-cache']).catch(() => undefined);
     } finally {
       await rm(importPath, { recursive: true, force: true });
     }
 
+    const writtenFiles: string[] = [];
+    for (const page of pages) {
+      if (page.slug === 'home') {
+        await writeFile(join(wwwPath, 'index.html'), page.html, { encoding: 'utf8', mode: 0o644 });
+        await writeFile(join(wwwPath, 'home.html'), page.html, { encoding: 'utf8', mode: 0o644 });
+        writtenFiles.push('index.html', 'home.html');
+      } else {
+        const filename = `${page.slug}.html`;
+        await writeFile(join(wwwPath, filename), page.html, { encoding: 'utf8', mode: 0o644 });
+        writtenFiles.push(filename);
+      }
+    }
+
     for (const filename of [...new Set([...previous.files, ...previous.pendingDelete])]) {
-      await rm(join(wwwPath, filename), { force: true });
+      if (!writtenFiles.includes(filename)) {
+        await rm(join(wwwPath, filename), { force: true });
+      }
     }
     await this.atomicWrite(
       manifestPath,
-      JSON.stringify({ files: [], pendingDelete: [], pages: [...unique] }),
+      JSON.stringify({ files: writtenFiles, pendingDelete: [], pages: [...unique] }),
     );
   }
 

@@ -33,6 +33,16 @@ export function setUnauthorizedHandler(handler: (() => void) | null): void {
   unauthorizedHandler = handler;
 }
 
+let rateLimitBackoffUntil = 0;
+
+export function isRateLimited(): boolean {
+  return Date.now() < rateLimitBackoffUntil;
+}
+
+export function setRateLimitBackoff(seconds = 25): void {
+  rateLimitBackoffUntil = Date.now() + seconds * 1000;
+}
+
 export class ApiClientError extends Error {
   readonly status: number;
   readonly code: string;
@@ -52,6 +62,15 @@ export class ApiClientError extends Error {
 }
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const isPollingGet = !init.method || init.method.toUpperCase() === 'GET';
+  if (isPollingGet && Date.now() < rateLimitBackoffUntil) {
+    throw new ApiClientError(
+      'Request throttled due to recent rate limiting. Retrying shortly.',
+      429,
+      'THROTTLED',
+    );
+  }
+
   const headers = new Headers(init.headers);
   headers.set('x-operator-user-id', activeOperatorUserId);
   if (init.body && !headers.has('Content-Type')) {
@@ -74,6 +93,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (!res.ok) {
     if (res.status === 401 && unauthorizedHandler) {
       unauthorizedHandler();
+    }
+    if (res.status === 429 || res.status === 503) {
+      setRateLimitBackoff(25);
     }
     throw new ApiClientError(
       data.error?.message ?? `Request failed (${res.status})`,

@@ -17,7 +17,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { AuthMode, DomainEvent, Instance, User, Website } from './shared/types.js';
-import { api, setActiveOperatorUserId, setUnauthorizedHandler } from './client/api.js';
+import { api, ApiClientError, setActiveOperatorUserId, setUnauthorizedHandler } from './client/api.js';
 import { CreateWorkspaceModal } from './client/components/CreateWorkspaceModal.js';
 import { AdminPage } from './client/pages/AdminPage.js';
 import { ArchitecturePage } from './client/pages/ArchitecturePage.js';
@@ -273,7 +273,12 @@ export default function App() {
         navigate('workspaces', null);
       }
     } catch (err) {
-      console.error('Failed to sync workspace state:', err);
+      if (err instanceof ApiClientError && (err.status === 429 || err.status === 503 || err.code === 'THROTTLED')) {
+        // Soft backoff: do not throw noisy uncaught errors during rate limiting
+        console.warn('Workspace sync temporarily backed off due to upstream rate limit (429/503). Retrying shortly.');
+      } else {
+        console.error('Failed to sync workspace state:', err);
+      }
     } finally {
       setLoading(false);
     }
@@ -312,8 +317,9 @@ export default function App() {
   useEffect(() => {
     if (authState !== 'authenticated') return;
     const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       void loadWorkspaceData();
-    }, 3500);
+    }, 15000);
     return () => clearInterval(timer);
   }, [authState, loadWorkspaceData]);
 

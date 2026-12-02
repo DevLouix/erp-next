@@ -342,14 +342,27 @@ export function WebsiteBuilderPage({
               Draft Preview
               <ExternalLink className="w-3.5 h-3.5" />
             </a>
-            {website.status === 'published' && website.customDomain && website.customDomainStatus === 'active' && (
+            {website.customDomain &&
+              ['active', 'configuring', 'verified'].includes(website.customDomainStatus ?? '') && (
+                <a
+                  href={`https://${website.customDomain}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                >
+                  {website.customDomain}
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              )}
+            {currentInstance && (
               <a
-                href={`https://${website.customDomain}`}
+                href={`https://${currentInstance.customDomain ?? currentInstance.hostname}/app/web-page`}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                title="Open ERPNext Desk Web Page list"
               >
-                {website.customDomain}
+                ERP Web Pages
                 <ExternalLink className="w-3.5 h-3.5" />
               </a>
             )}
@@ -380,7 +393,7 @@ export function WebsiteBuilderPage({
               onClick={() =>
                 void run(async () => {
                   await api.publishWebsite(website.id, website.version);
-                }, 'Website publish job queued on Frappe Bench.')
+                }, 'Website publish job queued! Pages are published and synced to ERP Desk Web Pages.')
               }
               className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap"
             >
@@ -906,6 +919,19 @@ export function WebsiteBuilderPage({
                             </div>
                           )}
                         <div className="flex flex-wrap items-center gap-2">
+                          {['active', 'configuring', 'verified'].includes(
+                            website.customDomainStatus ?? '',
+                          ) && (
+                            <a
+                              href={`https://${website.customDomain}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 min-h-[36px] px-3 py-1 text-xs font-medium text-emerald-700 dark:text-emerald-400 border border-emerald-300 dark:border-emerald-800 rounded-md hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+                            >
+                              Visit Domain
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                          )}
                           {['pending', 'failed'].includes(website.customDomainStatus ?? '') && (
                             <button
                               type="button"

@@ -87,7 +87,10 @@ export function ArchitecturePage({ currentUser }: ArchitecturePageProps) {
   useEffect(() => {
     void loadArchitecture();
     void loadWebhooks();
-    const timer = setInterval(() => void loadArchitecture(), 4000);
+    const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void loadArchitecture();
+    }, 20000);
 
     const es = new EventSource('/api/events');
     es.onmessage = (msg) => {

@@ -44,7 +44,8 @@ services:
       test: ["CMD-SHELL", "pg_isready -U erpnext -d erpnext_platform"]
       interval: 5s
       timeout: 5s
-      retries: 10
+      retries: 20
+      start_period: 5s
 
   platform-api:
     build:
@@ -66,6 +67,12 @@ services:
         condition: service_healthy
       frappe-backup-volume-init:
         condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
     volumes:
       - frappe-backups:/home/frappe/frappe-bench/archived-backups:ro
 
@@ -100,6 +107,12 @@ services:
         condition: service_healthy
       frappe-configurator:
         condition: service_completed_successfully
+      frappe-db:
+        condition: service_healthy
+      frappe-redis-cache:
+        condition: service_started
+      frappe-redis-queue:
+        condition: service_started
       frappe-backup-volume-init:
         condition: service_completed_successfully
   frappe-backup-volume-init:
@@ -123,6 +136,12 @@ services:
     depends_on:
       frappe-configurator:
         condition: service_completed_successfully
+      frappe-db:
+        condition: service_healthy
+      frappe-redis-cache:
+        condition: service_started
+      frappe-redis-queue:
+        condition: service_started
     healthcheck:
       test: ["CMD", "python3", "-c", "import socket; s=socket.create_connection(('127.0.0.1', 8000), 2); s.close()"]
       interval: 5s
@@ -155,12 +174,25 @@ services:
   frappe-create-site:
     <<: *frappe-common
     restart: "no"
+    depends_on:
+      frappe-configurator:
+        condition: service_completed_successfully
+      frappe-db:
+        condition: service_healthy
+      frappe-redis-cache:
+        condition: service_started
+      frappe-redis-queue:
+        condition: service_started
     entrypoint: [bash, -c]
     command:
       - |
-        if [ -d "sites/${BOOTSTRAP_SITE:-frontend}" ]; then
+        if [ -f "sites/${BOOTSTRAP_SITE:-frontend}/site_config.json" ]; then
           echo "Site ${BOOTSTRAP_SITE:-frontend} already exists, skipping creation";
           exit 0;
+        fi
+        if [ -d "sites/${BOOTSTRAP_SITE:-frontend}" ]; then
+          echo "Removing incomplete site directory sites/${BOOTSTRAP_SITE:-frontend} before retrying creation";
+          rm -rf "sites/${BOOTSTRAP_SITE:-frontend}";
         fi
         wait-for-it -t 120 frappe-db:3306;
         wait-for-it -t 120 frappe-redis-cache:6379;
@@ -178,7 +210,7 @@ services:
           fi
         done;
         echo "sites/common_site_config.json found";
-        if [ -d "sites/${BOOTSTRAP_SITE:-frontend}" ]; then
+        if [ -f "sites/${BOOTSTRAP_SITE:-frontend}/site_config.json" ]; then
           echo "Site ${BOOTSTRAP_SITE:-frontend} already exists, skipping creation";
         else
           bench new-site "${BOOTSTRAP_SITE:-frontend}" \
@@ -208,10 +240,10 @@ services:
       - frappe-db-data:/var/lib/mysql
     healthcheck:
       test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
-      start_period: 5s
+      start_period: 10s
       interval: 5s
       timeout: 5s
-      retries: 10
+      retries: 20
 
   frappe-frontend:
     <<: *frappe-common
@@ -219,7 +251,7 @@ services:
       frappe-backend:
         condition: service_healthy
       frappe-websocket:
-        condition: service_started
+        condition: service_healthy
     command: [nginx-entrypoint.sh]
     environment:
       BACKEND: frappe-backend:8000
@@ -249,6 +281,12 @@ services:
     depends_on:
       frappe-configurator:
         condition: service_completed_successfully
+      frappe-db:
+        condition: service_healthy
+      frappe-redis-cache:
+        condition: service_started
+      frappe-redis-queue:
+        condition: service_started
 
   frappe-queue-short:
     <<: *frappe-common
@@ -259,6 +297,12 @@ services:
     depends_on:
       frappe-configurator:
         condition: service_completed_successfully
+      frappe-db:
+        condition: service_healthy
+      frappe-redis-cache:
+        condition: service_started
+      frappe-redis-queue:
+        condition: service_started
 
   frappe-scheduler:
     <<: *frappe-common
@@ -266,6 +310,12 @@ services:
     depends_on:
       frappe-configurator:
         condition: service_completed_successfully
+      frappe-db:
+        condition: service_healthy
+      frappe-redis-cache:
+        condition: service_started
+      frappe-redis-queue:
+        condition: service_started
 
   frappe-websocket:
     <<: *frappe-common
@@ -276,6 +326,16 @@ services:
     depends_on:
       frappe-configurator:
         condition: service_completed_successfully
+      frappe-redis-cache:
+        condition: service_started
+      frappe-redis-queue:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import socket; s=socket.create_connection(('127.0.0.1', 9000), 2); s.close()"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+      start_period: 10s
 
   frappe-redis-cache:
     image: redis:6.2-alpine

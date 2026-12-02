@@ -121,20 +121,36 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
   router.get(
     '/health',
     wrap(async (_req, res) => {
-      const jobs = await deps.uow.jobs.listAll();
-      res.json({
-        status: 'ok',
-        workerRunning: deps.worker.isRunning(),
-        registeredHandlers: deps.worker.registry.listRegisteredTypes(),
-        queueDepth: jobs.filter((j) => j.status === 'queued').length,
-        capabilities: deps.capabilities ?? {
-          persistenceMode: 'memory',
-          provisioningMode: 'simulated',
-          ingressMode: 'disabled',
-          authMode: 'operator-session',
-        },
-        timestamp: new Date().toISOString(),
-      });
+      try {
+        const jobs = await deps.uow.jobs.listAll();
+        res.json({
+          status: 'ok',
+          workerRunning: deps.worker.isRunning(),
+          registeredHandlers: deps.worker.registry.listRegisteredTypes(),
+          queueDepth: jobs.filter((j) => j.status === 'queued').length,
+          capabilities: deps.capabilities ?? {
+            persistenceMode: 'memory',
+            provisioningMode: 'simulated',
+            ingressMode: 'disabled',
+            authMode: 'operator-session',
+          },
+          timestamp: new Date().toISOString(),
+        });
+      } catch (err) {
+        res.status(503).json({
+          status: 'degraded',
+          workerRunning: deps.worker.isRunning(),
+          registeredHandlers: deps.worker.registry.listRegisteredTypes(),
+          error: err instanceof Error ? err.message : String(err),
+          capabilities: deps.capabilities ?? {
+            persistenceMode: 'memory',
+            provisioningMode: 'simulated',
+            ingressMode: 'disabled',
+            authMode: 'operator-session',
+          },
+          timestamp: new Date().toISOString(),
+        });
+      }
     }),
   );
 

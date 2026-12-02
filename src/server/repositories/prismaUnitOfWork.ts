@@ -28,7 +28,16 @@ import type {
 } from '../../shared/types.js';
 import { normalizeWebsitePages } from '../../shared/templates.js';
 import { SCALING_TIER_SPECS } from '../../shared/validation.js';
-import { ConflictError, NotFoundError } from '../core/errors.js';
+import { ConflictError, DuplicateError, NotFoundError } from '../core/errors.js';
+
+function isPrismaCode(err: unknown, code: string): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    'code' in err &&
+    (err as { code?: unknown }).code === code
+  );
+}
 import type {
   AuditRepository,
   BackupRepository,
@@ -382,8 +391,8 @@ export class PrismaUnitOfWork implements UnitOfWork {
           });
           return toInstance(row);
         } catch (err) {
-          if (err instanceof Error && err.message.includes('Unique constraint')) {
-            throw new ConflictError(`Workspace "${data.siteName}" already exists`);
+          if (isPrismaCode(err, 'P2002') || (err instanceof Error && err.message.includes('Unique constraint'))) {
+            throw new DuplicateError(`Workspace "${data.siteName}" already exists`);
           }
           throw err;
         }
@@ -415,11 +424,21 @@ export class PrismaUnitOfWork implements UnitOfWork {
         if (patch.installedApps !== undefined) dbPatch.installedApps = patch.installedApps;
         if (patch.resources !== undefined) dbPatch.resources = patch.resources;
 
-        const updated = await prisma.instance.update({ where: { id }, data: dbPatch });
-        return toInstance(updated);
+        try {
+          const updated = await prisma.instance.update({ where: { id }, data: dbPatch });
+          return toInstance(updated);
+        } catch (err) {
+          if (isPrismaCode(err, 'P2002')) {
+            throw new ConflictError('That custom domain is already in use by another workspace');
+          }
+          if (isPrismaCode(err, 'P2025')) {
+            throw new NotFoundError('Workspace not found');
+          }
+          throw err;
+        }
       },
       delete: async (id) => {
-        await prisma.instance.delete({ where: { id } });
+        await prisma.instance.deleteMany({ where: { id } });
       },
     };
 
@@ -563,20 +582,27 @@ export class PrismaUnitOfWork implements UnitOfWork {
         return row ? toWebsite(row) : null;
       },
       create: async (data: CreateWebsiteData) => {
-        const row = await prisma.website.create({
-          data: {
-            instanceId: data.instanceId,
-            siteName: data.siteName,
-            hostname: data.hostname,
-            slug: data.slug,
-            templateId: data.templateId,
-            title: data.title,
-            accentColor: data.accentColor,
-            pages: data.pages,
-          },
-          include: { domainAliases: true },
-        });
-        return toWebsite(row);
+        try {
+          const row = await prisma.website.create({
+            data: {
+              instanceId: data.instanceId,
+              siteName: data.siteName,
+              hostname: data.hostname,
+              slug: data.slug,
+              templateId: data.templateId,
+              title: data.title,
+              accentColor: data.accentColor,
+              pages: data.pages,
+            },
+            include: { domainAliases: true },
+          });
+          return toWebsite(row);
+        } catch (err) {
+          if (isPrismaCode(err, 'P2002')) {
+            throw new ConflictError('A website already exists for this workspace or hostname');
+          }
+          throw err;
+        }
       },
       update: async (id, patch: UpdateWebsiteData, expectedVersion) => {
         const current = await prisma.website.findUnique({
@@ -615,23 +641,40 @@ export class PrismaUnitOfWork implements UnitOfWork {
         if (patch.customDomainError !== undefined)
           dbPatch.customDomainError = patch.customDomainError;
 
-        const updated = await prisma.website.update({
-          where: { id },
-          data: dbPatch,
-          include: { domainAliases: true },
-        });
-        return toWebsite(updated);
+        try {
+          const updated = await prisma.website.update({
+            where: { id },
+            data: dbPatch,
+            include: { domainAliases: true },
+          });
+          return toWebsite(updated);
+        } catch (err) {
+          if (isPrismaCode(err, 'P2002')) {
+            throw new ConflictError('That custom domain is already attached to another website');
+          }
+          if (isPrismaCode(err, 'P2025')) {
+            throw new NotFoundError(`Website "${id}" was not found`);
+          }
+          throw err;
+        }
       },
       addAlias: async (websiteId, domain, token) => {
-        const row = await prisma.websiteDomainAlias.create({
-          data: {
-            websiteId,
-            domain,
-            verificationToken: token,
-            status: 'pending',
-          },
-        });
-        return toWebsiteAlias(row);
+        try {
+          const row = await prisma.websiteDomainAlias.create({
+            data: {
+              websiteId,
+              domain,
+              verificationToken: token,
+              status: 'pending',
+            },
+          });
+          return toWebsiteAlias(row);
+        } catch (err) {
+          if (isPrismaCode(err, 'P2002')) {
+            throw new ConflictError(`Domain alias "${domain}" is already registered`);
+          }
+          throw err;
+        }
       },
       updateAlias: async (aliasId, patch) => {
         const dbPatch: Record<string, unknown> = {};
@@ -639,14 +682,21 @@ export class PrismaUnitOfWork implements UnitOfWork {
         if (patch.error !== undefined) dbPatch.error = patch.error;
         if (patch.verifiedAt !== undefined)
           dbPatch.verifiedAt = patch.verifiedAt ? new Date(patch.verifiedAt) : null;
-        const row = await prisma.websiteDomainAlias.update({
-          where: { id: aliasId },
-          data: dbPatch,
-        });
-        return toWebsiteAlias(row);
+        try {
+          const row = await prisma.websiteDomainAlias.update({
+            where: { id: aliasId },
+            data: dbPatch,
+          });
+          return toWebsiteAlias(row);
+        } catch (err) {
+          if (isPrismaCode(err, 'P2025')) {
+            throw new NotFoundError('Domain alias not found');
+          }
+          throw err;
+        }
       },
       removeAlias: async (_websiteId, aliasId) => {
-        await prisma.websiteDomainAlias.delete({ where: { id: aliasId } });
+        await prisma.websiteDomainAlias.deleteMany({ where: { id: aliasId } });
       },
     };
 

@@ -71,8 +71,18 @@ export class ProvisionInstanceHandler implements JobHandler {
 
     if (job.cleanupBeforeRun) {
       await ctx.bench.dropSiteIfExists(instance.siteName);
+      await ctx.bench.newSite(instance.siteName, adminPassword);
+    } else if (await ctx.bench.hasSite(instance.siteName)) {
+      try {
+        await ctx.bench.listApps(instance.siteName);
+      } catch {
+        // Recover from a half-initialized site created before a previous failure
+        await ctx.bench.dropSiteIfExists(instance.siteName);
+        await ctx.bench.newSite(instance.siteName, adminPassword);
+      }
+    } else {
+      await ctx.bench.newSite(instance.siteName, adminPassword);
     }
-    await ctx.bench.newSite(instance.siteName, adminPassword);
     if (await ctx.isCancelled(job.id)) return;
 
     await ctx.uow.instances.update(instance.id, { status: 'installing', errorMessage: null });
@@ -86,6 +96,9 @@ export class ProvisionInstanceHandler implements JobHandler {
 
     await ctx.uow.instances.update(instance.id, { status: 'configuring', errorMessage: null });
     await ctx.bench.setHostname(instance.siteName, instance.hostname);
+    if (instance.hostname !== instance.siteName) {
+      await ctx.bench.addDomain(instance.siteName, instance.hostname).catch(() => undefined);
+    }
     if (ctx.routingMode && ctx.routingMode !== 'skip') {
       try {
         await ctx.bench.configureRouting();
@@ -121,32 +134,78 @@ export class DeleteInstanceHandler implements JobHandler {
 
     const existingBackups = await ctx.uow.backups.listSiteBackupsBySiteName(instance.siteName);
     if (existingBackups.every((b) => b.status !== 'completed')) {
-      const archive = await ctx.uow.backups.createSiteBackup({
-        siteName: instance.siteName,
-        hostname: instance.hostname,
-        createdByUserId: instance.ownerUserId,
-      });
-      if (ctx.bench) {
-        const parts = await ctx.bench.backupSite(instance.siteName);
-        await ctx.uow.backups.updateSiteBackup(archive.id, {
-          status: 'completed',
-          parts,
-          completedAt: new Date().toISOString(),
+      let siteHealthyForBackup = !ctx.bench;
+      if (ctx.bench && (await ctx.bench.hasSite(instance.siteName))) {
+        try {
+          await ctx.bench.listApps(instance.siteName);
+          siteHealthyForBackup = true;
+        } catch {
+          siteHealthyForBackup = false;
+        }
+      }
+      if (siteHealthyForBackup) {
+        const archive = await ctx.uow.backups.createSiteBackup({
+          siteName: instance.siteName,
+          hostname: instance.hostname,
+          createdByUserId: instance.ownerUserId,
         });
-      } else {
-        await ctx.uow.backups.updateSiteBackup(archive.id, {
-          status: 'completed',
-          parts: buildBackupParts(instance.siteName),
-          completedAt: new Date().toISOString(),
-        });
+        try {
+          if (ctx.bench) {
+            const parts = await ctx.bench.backupSite(instance.siteName);
+            await ctx.uow.backups.updateSiteBackup(archive.id, {
+              status: 'completed',
+              parts,
+              completedAt: new Date().toISOString(),
+            });
+          } else {
+            await ctx.uow.backups.updateSiteBackup(archive.id, {
+              status: 'completed',
+              parts: buildBackupParts(instance.siteName),
+              completedAt: new Date().toISOString(),
+            });
+          }
+        } catch (err) {
+          await ctx.uow.backups.updateSiteBackup(archive.id, {
+            status: 'failed',
+            errorMessage: err instanceof Error ? err.message : String(err),
+          });
+          throw err;
+        }
+      }
+    }
+
+    const website = await ctx.uow.websites.findByInstanceId(instance.id);
+    if (ctx.domainIngress) {
+      if (instance.customDomain) {
+        await ctx.domainIngress.remove(instance.customDomain).catch(() => undefined);
+      }
+      if (website?.customDomain) {
+        await ctx.domainIngress.remove(website.customDomain).catch(() => undefined);
+      }
+      for (const alias of website?.domainAliases ?? []) {
+        await ctx.domainIngress.remove(alias.domain).catch(() => undefined);
       }
     }
 
     if (ctx.bench) {
-      if (instance.customDomain && ctx.domainIngress) {
-        await ctx.domainIngress.remove(instance.customDomain).catch(() => undefined);
+      if (await ctx.bench.hasSite(instance.siteName)) {
+        if (instance.customDomain) {
+          await ctx.bench.removeDomain(instance.siteName, instance.customDomain).catch(() => undefined);
+        }
+        if (instance.hostname !== instance.siteName) {
+          await ctx.bench.removeDomain(instance.siteName, instance.hostname).catch(() => undefined);
+        }
+        await ctx.bench.dropSiteIfExists(instance.siteName);
       }
-      await ctx.bench.dropSiteIfExists(instance.siteName);
+      if (website && website.siteName !== instance.siteName && (await ctx.bench.hasSite(website.siteName))) {
+        if (website.customDomain) {
+          await ctx.bench.removeDomain(website.siteName, website.customDomain).catch(() => undefined);
+        }
+        if (website.hostname !== website.siteName) {
+          await ctx.bench.removeDomain(website.siteName, website.hostname).catch(() => undefined);
+        }
+        await ctx.bench.dropSiteIfExists(website.siteName);
+      }
     }
 
     await ctx.uow.instances.delete(instance.id);
@@ -264,12 +323,20 @@ export class RestoreSiteHandler implements JobHandler {
       return;
     }
 
-    const rollbackParts = await ctx.bench.backupSite(instance.siteName);
-    await ctx.uow.backups.updateSiteBackup(rollback.id, {
-      status: 'completed',
-      parts: rollbackParts,
-      completedAt: new Date().toISOString(),
-    });
+    try {
+      const rollbackParts = await ctx.bench.backupSite(instance.siteName);
+      await ctx.uow.backups.updateSiteBackup(rollback.id, {
+        status: 'completed',
+        parts: rollbackParts,
+        completedAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      await ctx.uow.backups.updateSiteBackup(rollback.id, {
+        status: 'failed',
+        errorMessage: err instanceof Error ? err.message : String(err),
+      });
+      throw err;
+    }
 
     const settings = await ctx.uow.backups.getSiteBackupSettings();
     const creds = await ctx.uow.backups.getSiteBackupCredentials();
@@ -345,11 +412,11 @@ export class ConfigureDomainHandler implements JobHandler {
     if (await ctx.isCancelled(job.id)) return;
 
     if (instance.customDomainStatus === 'removing') {
-      if (ctx.bench && instance.customDomain) {
+      if (instance.customDomain && ctx.domainIngress) {
+        await ctx.domainIngress.remove(instance.customDomain).catch(() => undefined);
+      }
+      if (ctx.bench && instance.customDomain && (await ctx.bench.hasSite(instance.siteName))) {
         await ctx.bench.removeDomain(instance.siteName, instance.customDomain).catch(() => undefined);
-        if (ctx.domainIngress) {
-          await ctx.domainIngress.remove(instance.customDomain).catch(() => undefined);
-        }
         await ctx.bench.setHostname(instance.siteName, instance.hostname);
       }
       await ctx.uow.instances.update(instance.id, {
@@ -374,12 +441,12 @@ export class ConfigureDomainHandler implements JobHandler {
     if (ctx.bench && instance.customDomain) {
       await ctx.bench.addDomain(instance.siteName, instance.customDomain);
       await ctx.bench.setHostname(instance.siteName, instance.customDomain);
-      if (ctx.domainIngress) {
-        await ctx.domainIngress.configure(instance.customDomain, 'erp');
-      }
-      if (ctx.health) {
-        await ctx.health.waitForHealthy(instance.customDomain);
-      }
+    }
+    if (ctx.domainIngress && instance.customDomain) {
+      await ctx.domainIngress.configure(instance.customDomain, 'erp');
+    }
+    if (ctx.bench && instance.customDomain && ctx.health) {
+      await ctx.health.waitForHealthy(instance.customDomain);
     }
 
     await ctx.uow.instances.update(instance.id, {
@@ -690,11 +757,11 @@ export class WebsiteDomainHandler implements JobHandler {
     if (await ctx.isCancelled(job.id)) return;
 
     if (website.customDomainStatus === 'removing') {
-      if (ctx.bench && website.customDomain) {
+      if (ctx.domainIngress && website.customDomain) {
+        await ctx.domainIngress.remove(website.customDomain).catch(() => undefined);
+      }
+      if (ctx.bench && website.customDomain && (await ctx.bench.hasSite(website.siteName))) {
         await ctx.bench.removeDomain(website.siteName, website.customDomain).catch(() => undefined);
-        if (ctx.domainIngress) {
-          await ctx.domainIngress.remove(website.customDomain).catch(() => undefined);
-        }
         await ctx.bench.setHostname(website.siteName, website.hostname);
       }
       await ctx.uow.websites.update(website.id, {

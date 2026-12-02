@@ -520,6 +520,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
               res.setHeader('Content-Disposition', `attachment; filename="${dlName}"`);
               s3Obj.Body.on('end', () => client.destroy());
               s3Obj.Body.on('error', () => client.destroy());
+              res.on('close', () => client.destroy());
               s3Obj.Body.pipe(res);
               return;
             }
@@ -985,6 +986,37 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
           code: err.code,
           message: err.message,
           fieldErrors: err.fieldErrors,
+        },
+      });
+      return;
+    }
+    const prismaCode =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code ?? '')
+        : '';
+    if (prismaCode === 'P2002') {
+      res.status(409).json({
+        error: {
+          code: 'CONFLICT',
+          message: 'A conflicting record with that value already exists',
+        },
+      });
+      return;
+    }
+    if (prismaCode === 'P2025') {
+      res.status(404).json({
+        error: {
+          code: 'NOT_FOUND',
+          message: 'The requested record was not found',
+        },
+      });
+      return;
+    }
+    if (prismaCode === 'P2003') {
+      res.status(400).json({
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'Referenced record does not exist',
         },
       });
       return;

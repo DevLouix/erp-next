@@ -225,6 +225,27 @@ export class WebsiteService {
     return updated;
   }
 
+  private async assertDomainAvailable(domain: string, excludeWebsiteId?: string): Promise<void> {
+    if (domain.endsWith(`.${this.baseDomain}`) || domain === this.baseDomain) {
+      throw new ValidationError('Custom domain cannot be inside the platform base domain');
+    }
+    const [allInstances, allWebsites] = await Promise.all([
+      this.uow.instances.listAll(),
+      this.uow.websites.listAll(),
+    ]);
+    if (allInstances.some((inst) => inst.customDomain === domain)) {
+      throw new ValidationError(`Domain ${domain} is already attached to an ERP workspace`);
+    }
+    for (const site of allWebsites) {
+      if (site.id !== excludeWebsiteId && site.customDomain === domain) {
+        throw new ValidationError(`Domain ${domain} is already attached to another website`);
+      }
+      if (site.domainAliases.some((a) => a.domain === domain)) {
+        throw new ValidationError(`Domain ${domain} is already configured as a website alias`);
+      }
+    }
+  }
+
   async attachCustomDomain(user: User, websiteId: string, rawDomain: string): Promise<Website> {
     const website = await this.getFor(user, websiteId);
     let domain: string;
@@ -233,6 +254,7 @@ export class WebsiteService {
     } catch (err) {
       throw new ValidationError(err instanceof Error ? err.message : 'Invalid domain');
     }
+    await this.assertDomainAvailable(domain, website.id);
     const token = `erpnext-web=${randomBytes(8).toString('hex')}`;
     const updated = await this.uow.websites.update(website.id, {
       customDomain: domain,
@@ -325,6 +347,10 @@ export class WebsiteService {
     } catch (err) {
       throw new ValidationError(err instanceof Error ? err.message : 'Invalid domain');
     }
+    if (website.customDomain === domain) {
+      throw new ValidationError('Domain alias cannot match the primary custom domain');
+    }
+    await this.assertDomainAvailable(domain);
     const token = `erpnext-alias=${randomBytes(6).toString('hex')}`;
     await this.uow.websites.addAlias(website.id, domain, token);
     await this.eventBus.emit({
@@ -356,15 +382,28 @@ export class WebsiteService {
 
   async removeAlias(user: User, websiteId: string, aliasId: string): Promise<Website> {
     const website = await this.getFor(user, websiteId);
-    await this.uow.websites.removeAlias(website.id, aliasId);
+    const alias = website.domainAliases.find((a) => a.id === aliasId);
+    if (!alias) throw new NotFoundError('Domain alias not found');
+
+    if (alias.status === 'active' || alias.status === 'configuring' || alias.status === 'removing') {
+      await this.uow.websites.updateAlias(alias.id, { status: 'removing' });
+      await this.uow.jobs.enqueue({
+        instanceId: website.instanceId,
+        type: 'website-domain-alias',
+        aliasId: alias.id,
+        maxAttempts: this.maxAttempts,
+      });
+    } else {
+      await this.uow.websites.removeAlias(website.id, alias.id);
+    }
     await this.eventBus.emit({
       type: 'website.alias_removed',
       module: 'websites',
       actorUserId: user.id,
       targetType: 'website',
       targetId: website.id,
-      summary: `Removed domain alias from ${website.title}`,
-      metadata: { aliasId },
+      summary: `Removed domain alias ${alias.domain} from ${website.title}`,
+      metadata: { aliasId, domain: alias.domain },
     });
     return this.getFor(user, website.id);
   }

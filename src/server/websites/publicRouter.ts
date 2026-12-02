@@ -45,11 +45,11 @@ function renderStatusHtml(title: string, heading: string, message: string, backH
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>${escapeHtml(title)}</title>
   <style>
-    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; color: #17231f; background: #f8faf9; display: grid; min-height: 100vh; place-items: center; padding: 24px; }
-    .card { max-width: 520px; background: #fff; border: 1px solid #dce4e1; border-radius: 16px; padding: 32px; box-shadow: 0 4px 20px rgba(0,0,0,.04); }
-    h1 { margin: 0 0 12px; font-size: 1.5rem; letter-spacing: -.02em; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; color: #17231f; background: #f8faf9; display: grid; min-height: 100vh; place-items: center; padding: 16px; box-sizing: border-box; }
+    .card { width: 100%; max-width: 520px; background: #fff; border: 1px solid #dce4e1; border-radius: 16px; padding: 24px; box-sizing: border-box; box-shadow: 0 4px 20px rgba(0,0,0,.04); overflow-wrap: anywhere; }
+    h1 { margin: 0 0 12px; font-size: 1.4rem; letter-spacing: -.02em; }
     p { margin: 0 0 20px; color: #51615c; line-height: 1.6; }
-    a { display: inline-block; padding: 10px 18px; border-radius: 999px; background: #1F5E43; color: #fff; text-decoration: none; font-size: 0.9rem; font-weight: 600; }
+    a { display: inline-flex; min-height: 44px; align-items: center; padding: 10px 18px; border-radius: 8px; background: #1F5E43; color: #fff; text-decoration: none; font-size: 0.9rem; font-weight: 600; }
   </style>
 </head>
 <body>
@@ -60,6 +60,14 @@ function renderStatusHtml(title: string, heading: string, message: string, backH
   </div>
 </body>
 </html>`;
+}
+
+function safeDecodeURIComponent(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
 }
 
 async function serveWebsitePage(
@@ -154,7 +162,7 @@ export function createPublicWebsiteRouter(deps: PublicWebsiteRouterDeps): Router
   // 1) Path-based site access: /sites/:slug and /sites/:slug/:pageSlug
   const handlePathRoute = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
-      const slugOrId = decodeURIComponent(req.params.slug ?? '').trim();
+      const slugOrId = safeDecodeURIComponent(req.params.slug ?? '').trim();
       if (!slugOrId) {
         next();
         return;
@@ -177,7 +185,7 @@ export function createPublicWebsiteRouter(deps: PublicWebsiteRouterDeps): Router
         return;
       }
 
-      const pageSlug = req.params.pageSlug ? decodeURIComponent(req.params.pageSlug) : 'home';
+      const pageSlug = req.params.pageSlug ? safeDecodeURIComponent(req.params.pageSlug) : 'home';
       const basePath = `/sites/${encodeURIComponent(website.slug)}`;
       await serveWebsitePage(
         req,

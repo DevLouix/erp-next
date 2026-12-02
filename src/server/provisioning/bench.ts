@@ -8,9 +8,11 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  readlink,
   rename,
   rm,
   stat,
+  symlink,
   writeFile,
 } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -20,6 +22,20 @@ import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3
 import type { SiteBackupPart, SiteBackupSettings } from '../../shared/types.js';
 import type { FrappeWebsitePage } from '../websites/renderer.js';
 import { BenchCommandError, type CommandResult, type CommandRunner, redact } from './commands.js';
+
+export interface FrappeFetchedWebPage {
+  name: string;
+  title?: string | null;
+  route?: string | null;
+  published?: number | boolean | null;
+  content_type?: string | null;
+  main_section_html?: string | null;
+  main_section?: string | null;
+  meta_title?: string | null;
+  meta_description?: string | null;
+  css?: string | null;
+  modified?: string | null;
+}
 
 export interface BenchConfig {
   benchBin: string;
@@ -155,6 +171,17 @@ export class BenchClient {
     this.assertOk(result, `Configuring hostname for ${siteName}`);
   }
 
+  async hasSite(siteName: string): Promise<boolean> {
+    this.assertSafeSiteName(siteName);
+    const sitePath = join(this.config.benchPath, 'sites', siteName);
+    try {
+      const metadata = await lstat(sitePath);
+      return metadata.isDirectory() && !metadata.isSymbolicLink();
+    } catch {
+      return false;
+    }
+  }
+
   async ensureWebsiteSite(siteName: string, hostname: string, adminPassword: string): Promise<void> {
     this.assertSafeSiteName(siteName);
     const sitePath = join(this.config.benchPath, 'sites', siteName);
@@ -173,7 +200,12 @@ export class BenchClient {
     await this.setHostname(siteName, hostname);
   }
 
-  async publishWebsite(siteName: string, pages: FrappeWebsitePage[]): Promise<void> {
+  async publishWebsite(
+    siteName: string,
+    pages: FrappeWebsitePage[],
+    options: { published?: boolean } = {},
+  ): Promise<void> {
+    const publishedFlag = options.published !== false ? 1 : 0;
     this.assertSafeSiteName(siteName);
     const unique = new Set<string>();
     for (const page of pages) {
@@ -203,18 +235,12 @@ export class BenchClient {
     ]);
 
     const documents = [
-      {
-        doctype: 'Website Settings',
-        name: 'Website Settings',
-        home_page: 'home',
-        hide_login: 0,
-      },
       ...pages.map((page) => ({
         doctype: 'Web Page',
         name: `platform-website-${page.slug}`,
         title: page.title,
         route: page.slug,
-        published: 1,
+        published: publishedFlag,
         content_type: 'HTML',
         main_section_html: page.html,
         show_title: 0,
@@ -232,7 +258,7 @@ export class BenchClient {
               name: 'platform-website-home',
               title: 'Website not published',
               route: 'home',
-              published: 1,
+              published: publishedFlag,
               content_type: 'HTML',
               main_section_html:
                 '<main data-website-page="home"><section class="section"><div class="section-inner"><h1>This website is not published yet</h1><p>The owner has not published the homepage.</p></div></section></main>',
@@ -273,21 +299,33 @@ export class BenchClient {
       });
       const imported = await this.bench(['--site', siteName, 'import-doc', docJsonPath]);
       this.assertOk(imported, `Publishing native Frappe pages for ${siteName}`);
+      if (publishedFlag === 1) {
+        await this.bench([
+          '--site',
+          siteName,
+          'execute',
+          'frappe.db.set_single_value',
+          '--args',
+          JSON.stringify(['Website Settings', 'home_page', 'home']),
+        ]).catch(() => undefined);
+      }
       await this.bench(['--site', siteName, 'clear-website-cache']).catch(() => undefined);
     } finally {
       await rm(importPath, { recursive: true, force: true });
     }
 
     const writtenFiles: string[] = [];
-    for (const page of pages) {
-      if (page.slug === 'home') {
-        await writeFile(join(wwwPath, 'index.html'), page.html, { encoding: 'utf8', mode: 0o644 });
-        await writeFile(join(wwwPath, 'home.html'), page.html, { encoding: 'utf8', mode: 0o644 });
-        writtenFiles.push('index.html', 'home.html');
-      } else {
-        const filename = `${page.slug}.html`;
-        await writeFile(join(wwwPath, filename), page.html, { encoding: 'utf8', mode: 0o644 });
-        writtenFiles.push(filename);
+    if (publishedFlag === 1) {
+      for (const page of pages) {
+        if (page.slug === 'home') {
+          await writeFile(join(wwwPath, 'index.html'), page.html, { encoding: 'utf8', mode: 0o644 });
+          await writeFile(join(wwwPath, 'home.html'), page.html, { encoding: 'utf8', mode: 0o644 });
+          writtenFiles.push('index.html', 'home.html');
+        } else {
+          const filename = `${page.slug}.html`;
+          await writeFile(join(wwwPath, filename), page.html, { encoding: 'utf8', mode: 0o644 });
+          writtenFiles.push(filename);
+        }
       }
     }
 
@@ -300,6 +338,46 @@ export class BenchClient {
       manifestPath,
       JSON.stringify({ files: writtenFiles, pendingDelete: [], pages: [...unique] }),
     );
+  }
+
+  async fetchFrappeWebPages(siteName: string): Promise<FrappeFetchedWebPage[]> {
+    this.assertSafeSiteName(siteName);
+    const kwargs = JSON.stringify({
+      fields: [
+        'name',
+        'title',
+        'route',
+        'published',
+        'content_type',
+        'main_section_html',
+        'main_section',
+        'meta_title',
+        'meta_description',
+        'css',
+        'modified',
+      ],
+      limit_page_length: 200,
+    });
+    const result = await this.bench([
+      '--site',
+      siteName,
+      'execute',
+      'frappe.get_all',
+      '--args',
+      '["Web Page"]',
+      '--kwargs',
+      kwargs,
+    ]);
+    this.assertOk(result, `Fetching Web Pages from ${siteName}`);
+    const out = result.stdout.trim();
+    const startIdx = out.indexOf('[');
+    if (startIdx === -1) return [];
+    try {
+      const parsed = JSON.parse(out.slice(startIdx)) as unknown;
+      return Array.isArray(parsed) ? (parsed as FrappeFetchedWebPage[]) : [];
+    } catch {
+      return [];
+    }
   }
 
   private async readWebsiteManifest(
@@ -331,13 +409,57 @@ export class BenchClient {
   }
 
   async addDomain(siteName: string, domain: string): Promise<void> {
+    this.assertSafeSiteName(siteName);
+    this.assertSafeSiteName(domain);
     const result = await this.bench(['setup', 'add-domain', domain, '--site', siteName]);
-    this.assertOk(result, `Adding custom domain ${domain} to ${siteName}`);
+    if (result.code !== 0) {
+      const combined = `${result.stderr}\n${result.stdout}`.toLowerCase();
+      if (!combined.includes('already') && !combined.includes('exists')) {
+        this.assertOk(result, `Adding custom domain ${domain} to ${siteName}`);
+      }
+    }
+
+    // Ensure frappe-frontend (FRAPPE_SITE_NAME_HEADER=$host) and frappe-backend resolve the custom domain
+    if (domain !== siteName) {
+      const linkPath = join(this.config.benchPath, 'sites', domain);
+      try {
+        const meta = await lstat(linkPath);
+        if (meta.isSymbolicLink()) {
+          const target = await readlink(linkPath);
+          if (target !== siteName) {
+            await rm(linkPath, { force: true });
+            await symlink(siteName, linkPath);
+          }
+        }
+      } catch (err) {
+        if (err instanceof Error && 'code' in err && err.code === 'ENOENT') {
+          await symlink(siteName, linkPath);
+        }
+      }
+    }
   }
 
   async removeDomain(siteName: string, domain: string): Promise<void> {
+    this.assertSafeSiteName(siteName);
+    this.assertSafeSiteName(domain);
+    if (domain !== siteName) {
+      const linkPath = join(this.config.benchPath, 'sites', domain);
+      try {
+        const meta = await lstat(linkPath);
+        if (meta.isSymbolicLink() && (await readlink(linkPath)) === siteName) {
+          await rm(linkPath, { force: true });
+        }
+      } catch {
+        // ignore if missing
+      }
+    }
     const result = await this.bench(['setup', 'remove-domain', domain, '--site', siteName]);
-    this.assertOk(result, `Removing custom domain ${domain} from ${siteName}`);
+    if (result.code !== 0) {
+      const combined = `${result.stderr}\n${result.stdout}`.toLowerCase();
+      if (!combined.includes('does not exist') && !combined.includes('not found')) {
+        this.assertOk(result, `Removing custom domain ${domain} from ${siteName}`);
+      }
+    }
   }
 
   async configureRouting(): Promise<void> {

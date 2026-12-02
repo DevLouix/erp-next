@@ -191,9 +191,9 @@ export function BackupsPage({ currentUser }: BackupsPageProps) {
                           `${b.siteName}-${part.kind}`,
                         )
                       }
-                      className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 text-emerald-700 dark:text-emerald-400 font-mono"
+                      className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-slate-200 dark:border-slate-700 text-emerald-700 dark:text-emerald-400 font-mono"
                     >
-                      <Download className="w-3 h-3" />
+                      <Download className="w-3.5 h-3.5" />
                       {part.kind}
                     </button>
                   ))}
@@ -409,11 +409,11 @@ export function BackupsPage({ currentUser }: BackupsPageProps) {
                 value={snapshotLabel}
                 onChange={(e) => setSnapshotLabel(e.target.value)}
                 placeholder="Snapshot label (e.g. Pre-upgrade v2.0)"
-                className="flex-1 min-h-[40px] px-3 py-2 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                className="flex-1 min-h-[44px] sm:min-h-[40px] px-3 py-2 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
               />
               <button
                 type="submit"
-                className="min-h-[40px] inline-flex items-center justify-center gap-1 px-3.5 py-2 text-xs font-medium text-white bg-slate-900 dark:bg-slate-100 dark:text-slate-900 rounded-lg whitespace-nowrap"
+                className="min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-1 px-3.5 py-2 text-xs font-medium text-white bg-slate-900 dark:bg-slate-100 dark:text-slate-900 rounded-lg whitespace-nowrap"
               >
                 <Plus className="w-3.5 h-3.5" />
                 Save Snapshot
@@ -444,7 +444,7 @@ export function BackupsPage({ currentUser }: BackupsPageProps) {
                           `erpnext-platform-snapshot-${snap.id}.json`,
                         )
                       }
-                      className="p-2 text-slate-500 hover:text-emerald-700"
+                      className="min-w-[40px] min-h-[40px] flex items-center justify-center text-slate-500 hover:text-emerald-700"
                       aria-label="Download snapshot"
                     >
                       <Download className="w-4 h-4" />
@@ -455,7 +455,7 @@ export function BackupsPage({ currentUser }: BackupsPageProps) {
                         await api.deleteSnapshot(snap.id);
                         await loadAll();
                       }}
-                      className="p-2 text-slate-400 hover:text-red-600"
+                      className="min-w-[40px] min-h-[40px] flex items-center justify-center text-slate-400 hover:text-red-600"
                       aria-label="Delete snapshot"
                     >
                       <Trash2 className="w-4 h-4" />

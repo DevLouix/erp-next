@@ -123,6 +123,12 @@ services:
     depends_on:
       frappe-configurator:
         condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import socket; s=socket.create_connection(('127.0.0.1', 8000), 2); s.close()"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 15s
 
   frappe-configurator:
     <<: *frappe-common
@@ -209,7 +215,11 @@ services:
 
   frappe-frontend:
     <<: *frappe-common
-    depends_on: [frappe-backend, frappe-websocket]
+    depends_on:
+      frappe-backend:
+        condition: service_healthy
+      frappe-websocket:
+        condition: service_started
     command: [nginx-entrypoint.sh]
     environment:
       BACKEND: frappe-backend:8000
@@ -223,6 +233,12 @@ services:
       # Route each incoming hostname to the matching Frappe site directory.
     ports:
       - "${FRAPPE_HTTP_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import socket; s=socket.create_connection(('127.0.0.1', 8080), 2); s.close()"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
 
   frappe-queue-long:
     <<: *frappe-common

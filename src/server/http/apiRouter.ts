@@ -675,6 +675,15 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
   );
 
   router.post(
+    '/websites/:id/sync',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const website = await deps.websiteService.syncWithFrappe(actor, req.params.id);
+      res.status(202).json({ website });
+    }),
+  );
+
+  router.post(
     '/websites/:id/domain',
     wrap(async (req, res) => {
       const actor = await resolveActor(req);

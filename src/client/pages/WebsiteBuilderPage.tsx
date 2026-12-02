@@ -8,6 +8,7 @@ import {
   Globe,
   LayoutTemplate,
   Plus,
+  RefreshCw,
   Rocket,
   Save,
   Trash2,
@@ -141,7 +142,14 @@ export function WebsiteBuilderPage({
 
   const updateBlock = (
     blockId: string,
-    patch: Partial<{ heading: string; eyebrow: string; body: string; ctaLabel: string; ctaHref: string }>,
+    patch: Partial<{
+      heading: string;
+      eyebrow: string;
+      body: string;
+      ctaLabel: string;
+      ctaHref: string;
+      customHtml: string;
+    }>,
   ) => {
     if (!activePage) return;
     setPages(
@@ -279,7 +287,7 @@ export function WebsiteBuilderPage({
     <div className="space-y-6">
       {/* Workspace Selector Header */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5">
-        <div className="flex flex-wrap items-center gap-3 min-w-0">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2.5 sm:gap-3 min-w-0 w-full lg:w-auto">
           <label
             htmlFor="wb-workspace-select"
             className="text-xs font-medium text-slate-600 dark:text-slate-400"
@@ -290,7 +298,7 @@ export function WebsiteBuilderPage({
             id="wb-workspace-select"
             value={currentInstanceId}
             onChange={(e) => onSelectInstance(e.target.value)}
-            className="min-h-[40px] max-w-full px-3 py-1.5 text-xs font-medium bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+            className="w-full sm:w-auto min-h-[44px] sm:min-h-[40px] max-w-full px-3 py-1.5 text-xs font-medium bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
           >
             {readyInstances.length === 0 ? (
               <option value="">No ready workspaces</option>
@@ -313,12 +321,12 @@ export function WebsiteBuilderPage({
         </div>
 
         {website && (
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full lg:w-auto shrink-0">
             {currentInstance && onOpenWorkspace && (
               <button
                 type="button"
                 onClick={() => onOpenWorkspace(currentInstance.id)}
-                className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                className="min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
                 Workspace
@@ -328,7 +336,7 @@ export function WebsiteBuilderPage({
               href={sitePublicPath}
               target="_blank"
               rel="noopener noreferrer"
-              className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 rounded-lg hover:bg-emerald-50 dark:hover:bg-emerald-950/30 whitespace-nowrap"
+              className="min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 rounded-lg hover:bg-emerald-50 dark:hover:bg-emerald-950/30 whitespace-nowrap"
             >
               Open Site
               <ExternalLink className="w-3.5 h-3.5" />
@@ -337,7 +345,7 @@ export function WebsiteBuilderPage({
               href={`/api/websites/${encodeURIComponent(website.id)}/preview/${encodeURIComponent(activePage?.slug || 'home')}`}
               target="_blank"
               rel="noopener noreferrer"
-              className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+              className="min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
             >
               Draft Preview
               <ExternalLink className="w-3.5 h-3.5" />
@@ -348,10 +356,10 @@ export function WebsiteBuilderPage({
                   href={`https://${website.customDomain}`}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                  className="col-span-2 sm:col-span-1 min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 truncate"
                 >
-                  {website.customDomain}
-                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span className="truncate">{website.customDomain}</span>
+                  <ExternalLink className="w-3.5 h-3.5 shrink-0" />
                 </a>
               )}
             {currentInstance && (
@@ -359,7 +367,7 @@ export function WebsiteBuilderPage({
                 href={`https://${currentInstance.customDomain ?? currentInstance.hostname}/app/web-page`}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                className="min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
                 title="Open ERPNext Desk Web Page list"
               >
                 ERP Web Pages
@@ -368,8 +376,21 @@ export function WebsiteBuilderPage({
             )}
             <button
               type="button"
+              disabled={busy}
+              onClick={() =>
+                void run(async () => {
+                  await api.syncWebsite(website.id);
+                }, 'Two-way Frappe Desk sync queued. Any pages created on either side will mirror.')
+              }
+              className="min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Sync Frappe
+            </button>
+            <button
+              type="button"
               onClick={exportStaticHtml}
-              className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+              className="min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
             >
               <Download className="w-3.5 h-3.5" />
               Export HTML
@@ -380,9 +401,9 @@ export function WebsiteBuilderPage({
               onClick={() =>
                 void run(async () => {
                   await api.updateWebsitePages(website.id, pages, website.version);
-                }, 'Pages saved as draft.')
+                }, 'Pages saved and queued for Frappe Desk sync.')
               }
-              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+              className="min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
             >
               <Save className="w-3.5 h-3.5" />
               Save Pages
@@ -395,7 +416,7 @@ export function WebsiteBuilderPage({
                   await api.publishWebsite(website.id, website.version);
                 }, 'Website publish job queued! Pages are published and synced to ERP Desk Web Pages.')
               }
-              className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap"
+              className="col-span-2 sm:col-span-1 min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap"
             >
               <Rocket className="w-3.5 h-3.5" />
               Publish Site
@@ -560,7 +581,7 @@ export function WebsiteBuilderPage({
                   {activePage && (
                     <div className="space-y-4">
                       <div className="space-y-3 pb-4 border-b border-slate-200 dark:border-slate-800">
-                        <div className="grid grid-cols-2 gap-3">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           <div>
                             <label className="block text-xs text-slate-500 mb-1">Page Title</label>
                             <input
@@ -573,7 +594,7 @@ export function WebsiteBuilderPage({
                                   ),
                                 )
                               }
-                              className="w-full min-h-[36px] px-2.5 py-1.5 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-md"
+                              className="w-full min-h-[40px] px-2.5 py-1.5 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-md"
                             />
                           </div>
                           <div>
@@ -588,7 +609,7 @@ export function WebsiteBuilderPage({
                                   ),
                                 )
                               }
-                              className="w-full min-h-[36px] px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-md"
+                              className="w-full min-h-[40px] px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-md"
                             />
                           </div>
                         </div>
@@ -605,7 +626,7 @@ export function WebsiteBuilderPage({
                               )
                             }
                             placeholder="SEO Meta Title"
-                            className="w-full min-h-[36px] px-2.5 py-1.5 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-md"
+                            className="w-full min-h-[40px] px-2.5 py-1.5 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-md"
                           />
                           <div className="flex items-center gap-2">
                             <input
@@ -621,17 +642,17 @@ export function WebsiteBuilderPage({
                                 )
                               }
                               placeholder="SEO Meta Description"
-                              className="flex-1 min-h-[36px] px-2.5 py-1.5 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-md"
+                              className="flex-1 min-h-[40px] px-2.5 py-1.5 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-md"
                             />
                             {pages.length > 1 && activePage.slug !== 'home' && (
                               <button
                                 type="button"
                                 onClick={() => deletePage(activePage.id)}
-                                className="p-2 text-slate-400 hover:text-red-600"
+                                className="min-w-[40px] min-h-[40px] flex items-center justify-center text-slate-400 hover:text-red-600"
                                 aria-label="Delete page"
                                 title="Delete page"
                               >
-                                <Trash2 className="w-3.5 h-3.5" />
+                                <Trash2 className="w-4 h-4" />
                               </button>
                             )}
                           </div>
@@ -644,15 +665,15 @@ export function WebsiteBuilderPage({
                             key={blk.id}
                             className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2.5"
                           >
-                            <div className="flex items-center justify-between">
-                              <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-mono text-slate-500 dark:text-slate-400 truncate">
                                 {i + 1}. {blk.type}
                               </span>
-                              <div className="flex items-center gap-1">
+                              <div className="flex items-center gap-1 shrink-0">
                                 <button
                                   type="button"
                                   onClick={() => moveBlock(blk.id, -1)}
-                                  className="p-1.5 text-slate-400 hover:text-slate-700"
+                                  className="min-w-[36px] min-h-[36px] flex items-center justify-center text-slate-400 hover:text-slate-700"
                                   aria-label="Move block up"
                                 >
                                   <ArrowUp className="w-3.5 h-3.5" />
@@ -660,7 +681,7 @@ export function WebsiteBuilderPage({
                                 <button
                                   type="button"
                                   onClick={() => moveBlock(blk.id, 1)}
-                                  className="p-1.5 text-slate-400 hover:text-slate-700"
+                                  className="min-w-[36px] min-h-[36px] flex items-center justify-center text-slate-400 hover:text-slate-700"
                                   aria-label="Move block down"
                                 >
                                   <ArrowDown className="w-3.5 h-3.5" />
@@ -668,7 +689,7 @@ export function WebsiteBuilderPage({
                                 <button
                                   type="button"
                                   onClick={() => removeBlock(blk.id)}
-                                  className="p-1.5 text-slate-400 hover:text-red-600"
+                                  className="min-w-[36px] min-h-[36px] flex items-center justify-center text-slate-400 hover:text-red-600"
                                   aria-label="Remove block"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
@@ -681,7 +702,7 @@ export function WebsiteBuilderPage({
                               value={blk.heading}
                               onChange={(e) => updateBlock(blk.id, { heading: e.target.value })}
                               placeholder="Section heading"
-                              className="w-full px-2.5 py-1.5 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
+                              className="w-full min-h-[38px] px-2.5 py-1.5 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
                             />
                             <textarea
                               rows={2}
@@ -690,6 +711,15 @@ export function WebsiteBuilderPage({
                               placeholder="Section copy..."
                               className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
                             />
+                            {blk.type === 'custom-content' && (
+                              <textarea
+                                rows={3}
+                                value={blk.customHtml ?? ''}
+                                onChange={(e) => updateBlock(blk.id, { customHtml: e.target.value })}
+                                placeholder="Custom / Frappe synced HTML markup..."
+                                className="w-full px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
+                              />
+                            )}
 
                             {/* Structured Items Editor */}
                             {(blk.items ?? []).length > 0 && (
@@ -742,11 +772,11 @@ export function WebsiteBuilderPage({
                         ))}
                       </div>
 
-                      <div className="flex items-center gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                      <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
                         <select
                           value={newBlockType}
                           onChange={(e) => setNewBlockType(e.target.value as WebsiteBlockType)}
-                          className="flex-1 min-h-[40px] px-2.5 py-1.5 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                          className="flex-1 min-h-[44px] sm:min-h-[40px] px-2.5 py-1.5 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
                         >
                           {WEBSITE_BLOCK_TYPES.map((t) => (
                             <option key={t} value={t}>
@@ -757,7 +787,7 @@ export function WebsiteBuilderPage({
                         <button
                           type="button"
                           onClick={addBlock}
-                          className="min-h-[40px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 dark:bg-slate-100 dark:text-slate-900 rounded-lg whitespace-nowrap"
+                          className="min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 dark:bg-slate-100 dark:text-slate-900 rounded-lg whitespace-nowrap"
                         >
                           <Plus className="w-3.5 h-3.5" />
                           Add Block
@@ -854,7 +884,7 @@ export function WebsiteBuilderPage({
                     <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
                       Switch Starter Template (replaces draft pages)
                     </label>
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       {templates.map((t) => (
                         <button
                           key={t.id}
@@ -926,7 +956,7 @@ export function WebsiteBuilderPage({
                               href={`https://${website.customDomain}`}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 min-h-[36px] px-3 py-1 text-xs font-medium text-emerald-700 dark:text-emerald-400 border border-emerald-300 dark:border-emerald-800 rounded-md hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+                              className="inline-flex items-center gap-1 min-h-[40px] px-3 py-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400 border border-emerald-300 dark:border-emerald-800 rounded-md hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
                             >
                               Visit Domain
                               <ExternalLink className="w-3 h-3" />
@@ -940,7 +970,7 @@ export function WebsiteBuilderPage({
                                   await api.verifyWebsiteDomain(website.id);
                                 }, 'Primary website domain verified.')
                               }
-                              className="min-h-[36px] px-3 py-1 text-xs font-medium text-white bg-emerald-700 rounded-md"
+                              className="min-h-[40px] px-3 py-1.5 text-xs font-medium text-white bg-emerald-700 rounded-md"
                             >
                               Verify DNS
                             </button>
@@ -952,7 +982,7 @@ export function WebsiteBuilderPage({
                                 await api.detachWebsiteDomain(website.id);
                               }, 'Primary domain detachment queued.')
                             }
-                            className="min-h-[36px] px-3 py-1 text-xs text-red-600 border border-red-200 rounded-md"
+                            className="min-h-[40px] px-3 py-1.5 text-xs text-red-600 border border-red-200 rounded-md"
                           >
                             Remove
                           </button>
@@ -967,7 +997,7 @@ export function WebsiteBuilderPage({
                             setDomainInput('');
                           }, 'Primary website domain attached.');
                         }}
-                        className="flex gap-2"
+                        className="flex flex-col sm:flex-row gap-2"
                       >
                         <input
                           type="text"
@@ -975,11 +1005,11 @@ export function WebsiteBuilderPage({
                           value={domainInput}
                           onChange={(e) => setDomainInput(e.target.value)}
                           placeholder="www.yourcompany.com"
-                          className="flex-1 min-h-[40px] px-3 py-1.5 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                          className="flex-1 min-h-[44px] sm:min-h-[40px] px-3 py-1.5 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
                         />
                         <button
                           type="submit"
-                          className="min-h-[40px] px-3 py-1.5 text-xs font-medium text-white bg-emerald-700 rounded-lg whitespace-nowrap"
+                          className="min-h-[44px] sm:min-h-[40px] px-3 py-1.5 text-xs font-medium text-white bg-emerald-700 rounded-lg whitespace-nowrap"
                         >
                           Attach
                         </button>
@@ -999,7 +1029,7 @@ export function WebsiteBuilderPage({
                           setAliasInput('');
                         }, 'Added domain alias.');
                       }}
-                      className="flex gap-2"
+                      className="flex flex-col sm:flex-row gap-2"
                     >
                       <input
                         type="text"
@@ -1007,11 +1037,11 @@ export function WebsiteBuilderPage({
                         value={aliasInput}
                         onChange={(e) => setAliasInput(e.target.value)}
                         placeholder="eu.yourcompany.com"
-                        className="flex-1 min-h-[40px] px-3 py-1.5 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                        className="flex-1 min-h-[44px] sm:min-h-[40px] px-3 py-1.5 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
                       />
                       <button
                         type="submit"
-                        className="min-h-[40px] px-3 py-1.5 text-xs font-medium text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-700 rounded-lg whitespace-nowrap"
+                        className="min-h-[44px] sm:min-h-[40px] px-3 py-1.5 text-xs font-medium text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-700 rounded-lg whitespace-nowrap"
                       >
                         Add Alias
                       </button>
@@ -1024,13 +1054,13 @@ export function WebsiteBuilderPage({
                           className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs space-y-2"
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="min-w-0">
-                              <div className="font-mono text-slate-800 dark:text-slate-200 truncate">
+                            <div className="min-w-0 flex-1">
+                              <div className="font-mono text-slate-800 dark:text-slate-200 break-all">
                                 {alias.domain}
                               </div>
                               <StatusText status={alias.status} />
                             </div>
-                            <div className="flex items-center gap-3">
+                            <div className="flex items-center gap-2 shrink-0">
                               {['pending', 'failed'].includes(alias.status) && (
                                 <button
                                   type="button"
@@ -1039,7 +1069,7 @@ export function WebsiteBuilderPage({
                                       await api.verifyWebsiteAlias(website.id, alias.id);
                                     }, 'Alias verified and queued.')
                                   }
-                                  className="text-emerald-700 dark:text-emerald-400 font-medium"
+                                  className="min-h-[36px] px-2.5 py-1 text-xs text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800 rounded font-medium"
                                 >
                                   Verify
                                 </button>
@@ -1051,7 +1081,7 @@ export function WebsiteBuilderPage({
                                     await api.removeWebsiteAlias(website.id, alias.id);
                                   }, 'Alias removed.')
                                 }
-                                className="text-red-600"
+                                className="min-h-[36px] px-2.5 py-1 text-xs text-red-600 border border-red-200 dark:border-red-900 rounded"
                               >
                                 Remove
                               </button>
@@ -1085,21 +1115,21 @@ export function WebsiteBuilderPage({
                   href={sitePublicPath}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="flex items-center gap-2 text-xs text-slate-600 hover:text-emerald-700 dark:text-slate-400 dark:hover:text-emerald-400 font-mono truncate"
+                  className="flex items-center gap-2 text-xs text-slate-600 hover:text-emerald-700 dark:text-slate-400 dark:hover:text-emerald-400 font-mono truncate min-w-0"
                 >
                   <Globe className="w-3.5 h-3.5 shrink-0" />
                   <span className="truncate">{sitePublicPath}</span>
                   <ExternalLink className="w-3 h-3 shrink-0" />
                 </a>
-                <span className="text-xs text-slate-400 whitespace-nowrap">Live Preview</span>
+                <span className="text-xs text-slate-400 whitespace-nowrap shrink-0">Live Preview</span>
               </div>
 
-              <div className="bg-white text-slate-900 min-h-[540px]">
-                <div className="flex flex-wrap items-center justify-between gap-4 px-5 sm:px-8 py-4 border-b border-slate-200">
-                  <div className="font-display font-bold text-base tracking-tight whitespace-nowrap">
+              <div className="bg-white text-slate-900 min-h-[540px] overflow-x-hidden">
+                <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-8 py-4 border-b border-slate-200">
+                  <div className="font-display font-bold text-base tracking-tight truncate max-w-full">
                     {title || website.title}
                   </div>
-                  <div className="flex items-center gap-4 overflow-x-auto">
+                  <div className="flex items-center gap-3 sm:gap-4 overflow-x-auto max-w-full">
                     {pages.map((p) => (
                       <button
                         key={p.id}
@@ -1142,6 +1172,16 @@ export function WebsiteBuilderPage({
                         <p className="mt-2.5 text-sm text-slate-600 max-w-2xl leading-relaxed">
                           {blk.body}
                         </p>
+                      )}
+                      {blk.customHtml && (
+                        <div className="mt-3 p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700">
+                          <div className="font-medium text-slate-800 mb-1">
+                            Frappe Web Page HTML Content
+                          </div>
+                          <div className="font-mono text-[11px] text-slate-500 break-all line-clamp-4">
+                            {blk.customHtml.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() || blk.customHtml}
+                          </div>
+                        </div>
                       )}
                       {(blk.items ?? []).length > 0 && (
                         <div className="mt-6 grid grid-cols-1 sm:grid-cols-3 gap-4">

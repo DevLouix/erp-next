@@ -12,6 +12,7 @@ import {
   WebsiteDomainHandler,
   WebsiteProvisionHandler,
   WebsitePublishHandler,
+  WebsiteSyncHandler,
 } from './handlers.js';
 import type { BenchClient } from './bench.js';
 import type { DomainIngress } from './domainIngress.js';
@@ -77,6 +78,7 @@ export class ProvisioningWorker {
     this.registry.register(new InstallAppHandler());
     this.registry.register(new WebsiteProvisionHandler());
     this.registry.register(new WebsitePublishHandler());
+    this.registry.register(new WebsiteSyncHandler());
     this.registry.register(new WebsiteDomainHandler());
     this.registry.register(new WebsiteDomainAliasHandler());
   }

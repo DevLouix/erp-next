@@ -153,7 +153,7 @@ export function WorkspacesPage({
                 key={key}
                 type="button"
                 onClick={() => setFilter(key)}
-                className={`min-h-[36px] px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                className={`min-h-[40px] px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                   filter === key
                     ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
@@ -175,7 +175,7 @@ export function WorkspacesPage({
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search company or hostname..."
               aria-label="Search workspaces"
-              className="w-full min-h-[40px] pl-9 pr-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+              className="w-full min-h-[44px] pl-9 pr-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-600"
             />
           </div>
         </div>
@@ -225,13 +225,20 @@ export function WorkspacesPage({
                     className="p-4 space-y-3 active:bg-slate-50 dark:active:bg-slate-800/60 cursor-pointer"
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
+                      <div className="min-w-0 flex-1">
                         <div className="font-semibold text-sm text-slate-900 dark:text-slate-100 truncate">
                           {inst.companyName}
                         </div>
-                        <div className="text-xs font-mono text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                        <div className="text-xs font-mono text-slate-500 dark:text-slate-400 break-all mt-0.5">
                           {inst.hostname}
                         </div>
+                        {inst.customDomain && (
+                          <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 flex items-center gap-1 break-all">
+                            <Globe className="w-3 h-3 shrink-0" aria-hidden="true" />
+                            <span className="font-mono">{inst.customDomain}</span>
+                            <span className="capitalize">({inst.customDomainStatus})</span>
+                          </div>
+                        )}
                       </div>
                       <StatusText status={inst.status} />
                     </div>

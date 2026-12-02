@@ -307,6 +307,11 @@ export const api = {
       body: JSON.stringify({ expectedVersion }),
     }),
 
+  syncWebsite: (websiteId: string) =>
+    request<{ website: Website }>(`/api/websites/${encodeURIComponent(websiteId)}/sync`, {
+      method: 'POST',
+    }),
+
   attachWebsiteDomain: (websiteId: string, domain: string) =>
     request<{ website: Website }>(`/api/websites/${encodeURIComponent(websiteId)}/domain`, {
       method: 'POST',

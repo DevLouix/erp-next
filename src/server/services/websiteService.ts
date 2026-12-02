@@ -99,6 +99,15 @@ export class WebsiteService {
     return website;
   }
 
+  private async enqueueWebsiteSync(instanceId: string, siteStatus: Website['siteStatus']): Promise<void> {
+    if (siteStatus === 'queued') return;
+    await this.uow.jobs.enqueue({
+      instanceId,
+      type: 'website-sync',
+      maxAttempts: this.maxAttempts,
+    });
+  }
+
   async switchTemplate(
     user: User,
     websiteId: string,
@@ -117,6 +126,7 @@ export class WebsiteService {
       },
       expectedVersion,
     );
+    await this.enqueueWebsiteSync(updated.instanceId, updated.siteStatus);
     await this.eventBus.emit({
       type: 'website.updated',
       module: 'websites',
@@ -138,6 +148,7 @@ export class WebsiteService {
     const website = await this.getFor(user, websiteId);
     const settings = websiteSettingsSchema.parse(rawSettings);
     const updated = await this.uow.websites.update(website.id, settings, expectedVersion);
+    await this.enqueueWebsiteSync(updated.instanceId, updated.siteStatus);
     await this.eventBus.emit({
       type: 'website.updated',
       module: 'websites',
@@ -167,6 +178,7 @@ export class WebsiteService {
     }
 
     const updated = await this.uow.websites.update(website.id, { pages }, expectedVersion);
+    await this.enqueueWebsiteSync(updated.instanceId, updated.siteStatus);
     await this.eventBus.emit({
       type: 'website.updated',
       module: 'websites',
@@ -177,6 +189,25 @@ export class WebsiteService {
       metadata: { pageCount: pages.length, version: updated.version },
     });
     return updated;
+  }
+
+  async syncWithFrappe(user: User, websiteId: string): Promise<Website> {
+    const website = await this.getFor(user, websiteId);
+    await this.uow.jobs.enqueue({
+      instanceId: website.instanceId,
+      type: 'website-sync',
+      maxAttempts: this.maxAttempts,
+    });
+    await this.eventBus.emit({
+      type: 'website.updated',
+      module: 'websites',
+      actorUserId: user.id,
+      targetType: 'website',
+      targetId: website.id,
+      summary: `Queued two-way Frappe sync for ${website.title}`,
+      metadata: { version: website.version },
+    });
+    return website;
   }
 
   async publish(user: User, websiteId: string, expectedVersion: number): Promise<Website> {

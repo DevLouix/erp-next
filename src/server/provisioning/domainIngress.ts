@@ -75,7 +75,7 @@ export class TraefikFileIngress implements DomainIngress {
     const destination = this.routePath(domain);
     const temporary = `${destination}.${randomBytes(8).toString('hex')}.tmp`;
     try {
-      await writeFile(temporary, config, { encoding: 'utf8', mode: 0o640, flag: 'wx' });
+      await writeFile(temporary, config, { encoding: 'utf8', mode: 0o644, flag: 'wx' });
       await rename(temporary, destination);
     } finally {
       await rm(temporary, { force: true });
@@ -98,7 +98,7 @@ export class TraefikFileIngress implements DomainIngress {
     const middleware = `custom-domain-${id}-https`;
     const upstreamUrl = surface === 'erp' ? this.upstreamUrl : this.websiteUpstreamUrl;
     const redirectMiddleware = `${middleware}-canonical`;
-    const routeMiddlewares = surface === 'website-alias' ? [redirectMiddleware] : [middleware];
+    const routeMiddlewares = surface === 'website-alias' ? [redirectMiddleware] : [];
     const httpMiddleware = surface === 'website-alias' ? redirectMiddleware : middleware;
     const redirectConfig =
       surface === 'website-alias'
@@ -122,7 +122,9 @@ export class TraefikFileIngress implements DomainIngress {
       `    ${router}-https:`,
       `      rule: "Host(\`${domain}\`)"`,
       `      entryPoints: [${this.httpsEntryPoint}]`,
-      `      middlewares: [${routeMiddlewares.join(', ')}]`,
+      ...(routeMiddlewares.length > 0
+        ? [`      middlewares: [${routeMiddlewares.join(', ')}]`]
+        : []),
       `      service: ${service}`,
       '      tls:',
       `        certResolver: ${this.certResolver}`,

@@ -89,11 +89,16 @@ export function AdminPage({
           {users.map((u) => (
             <div key={u.id} className="p-4 space-y-3 text-xs">
               <div className="flex items-start justify-between gap-2">
-                <div>
-                  <div className="font-semibold text-slate-900 dark:text-slate-100">
+                <div className="min-w-0 flex-1">
+                  <div className="font-semibold text-slate-900 dark:text-slate-100 truncate">
                     {u.name || u.email}
                   </div>
-                  <div className="text-slate-500">{u.email}</div>
+                  <div className="text-slate-500 break-all">{u.email}</div>
+                  {u.oauthSubject && (
+                    <div className="text-[11px] font-mono text-slate-400 break-all mt-0.5">
+                      {u.oauthSubject}
+                    </div>
+                  )}
                 </div>
                 <StatusText status={u.disabled ? 'failed' : 'active'} />
               </div>
@@ -111,7 +116,7 @@ export function AdminPage({
                       setError(err instanceof Error ? err.message : 'Role update failed');
                     }
                   }}
-                  className="flex-1 min-h-[40px] px-2.5 py-1.5 text-xs bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md disabled:opacity-50"
+                  className="flex-1 min-h-[44px] px-3 py-2 text-xs bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md disabled:opacity-50"
                 >
                   <option value="user">user</option>
                   <option value="admin">admin</option>
@@ -129,7 +134,7 @@ export function AdminPage({
                       setError(err instanceof Error ? err.message : 'Action failed');
                     }
                   }}
-                  className="min-h-[40px] px-4 py-1.5 text-xs font-medium border border-slate-200 dark:border-slate-700 rounded-md disabled:opacity-40"
+                  className="min-h-[44px] px-4 py-2 text-xs font-medium border border-slate-200 dark:border-slate-700 rounded-md disabled:opacity-40 whitespace-nowrap"
                 >
                   {u.disabled ? 'Enable' : 'Disable'}
                 </button>
@@ -223,13 +228,13 @@ export function AdminPage({
                 key={inst.id}
                 className="px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3 text-xs"
               >
-                <div className="min-w-0">
+                <div className="min-w-0 flex-1">
                   <div className="font-medium text-slate-900 dark:text-slate-100 truncate">
                     {inst.companyName}
                   </div>
-                  <div className="font-mono text-slate-500 truncate">{inst.hostname}</div>
+                  <div className="font-mono text-slate-500 break-all">{inst.hostname}</div>
                 </div>
-                <div className="flex items-center gap-3">
+                <div className="flex items-center gap-3 shrink-0">
                   <StatusText status={inst.status} />
                   {inst.status === 'failed' && (
                     <button
@@ -240,7 +245,7 @@ export function AdminPage({
                         onRefreshInstances();
                         await loadAdminData();
                       }}
-                      className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-white bg-emerald-700 rounded-md whitespace-nowrap"
+                      className="min-h-[44px] sm:min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-emerald-700 rounded-md whitespace-nowrap"
                     >
                       <RefreshCw className="w-3 h-3" />
                       Retry
@@ -269,11 +274,11 @@ export function AdminPage({
                   key={job.id}
                   className="px-4 sm:px-6 py-3 flex items-center justify-between gap-3 text-xs"
                 >
-                  <div className="min-w-0">
-                    <div className="font-mono font-medium text-slate-900 dark:text-slate-100 truncate">
+                  <div className="min-w-0 flex-1">
+                    <div className="font-mono font-medium text-slate-900 dark:text-slate-100 break-all">
                       {job.type} · {job.id}
                     </div>
-                    <div className="text-slate-500 font-mono tabular-nums">
+                    <div className="text-slate-500 font-mono tabular-nums break-all">
                       attempt {job.attempts}/{job.maxAttempts} · {job.instanceId}
                     </div>
                   </div>
@@ -297,20 +302,20 @@ export function AdminPage({
         <div className="md:hidden divide-y divide-slate-200 dark:divide-slate-800 max-h-[380px] overflow-y-auto">
           {auditEntries.map((entry) => (
             <div key={entry.id} className="p-4 space-y-1 text-xs">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-mono font-medium text-slate-900 dark:text-slate-100">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-mono font-medium text-slate-900 dark:text-slate-100 break-all">
                   {entry.action}
                 </span>
-                <span className="font-mono text-slate-400 tabular-nums">
+                <span className="font-mono text-slate-400 tabular-nums shrink-0">
                   {new Date(entry.createdAt).toLocaleTimeString()}
                 </span>
               </div>
-              <div className="text-slate-600 dark:text-slate-400">
+              <div className="text-slate-600 dark:text-slate-400 break-words">
                 {typeof entry.metadata?.summary === 'string'
                   ? entry.metadata.summary
                   : JSON.stringify(entry.metadata ?? {})}
               </div>
-              <div className="text-slate-400 font-mono">
+              <div className="text-slate-400 font-mono break-all">
                 {entry.actorEmail || entry.actorUserId || 'system-worker'}
               </div>
             </div>

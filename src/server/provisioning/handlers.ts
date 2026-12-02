@@ -1,7 +1,9 @@
-import { normalizeWebsitePages } from '../../shared/templates.js';
-import type { Instance, ProvisioningJob, SiteBackupPart } from '../../shared/types.js';
+import { randomUUID } from 'node:crypto';
+import { newWebsiteBlock, normalizeWebsitePages } from '../../shared/templates.js';
+import type { Instance, ProvisioningJob, SiteBackupPart, WebsitePage } from '../../shared/types.js';
 import { decryptCredential } from '../core/crypto.js';
 import { renderFrappeWebsitePage } from '../websites/renderer.js';
+import type { FrappeFetchedWebPage } from './bench.js';
 import type { JobExecutionContext, JobHandler } from './jobHandler.js';
 
 async function resolveAdminPassword(instance: Instance, ctx: JobExecutionContext): Promise<string> {
@@ -412,13 +414,18 @@ export class WebsiteProvisionHandler implements JobHandler {
       const renderedPages = normalizedPages.map((page) =>
         renderFrappeWebsitePage(website, page, website.customDomain ?? website.hostname),
       );
-      await ctx.bench.publishWebsite(website.siteName, renderedPages).catch((err) => {
-        console.warn(`Could not seed initial pages to ${website.siteName}:`, err);
-      });
-      if (instance.siteName && instance.siteName !== website.siteName) {
-        await ctx.bench.publishWebsite(instance.siteName, renderedPages).catch((err) => {
-          console.warn(`Could not seed initial pages to ERP site ${instance.siteName}:`, err);
+      const isPublished = website.status === 'published';
+      await ctx.bench
+        .publishWebsite(website.siteName, renderedPages, { published: isPublished })
+        .catch((err) => {
+          console.warn(`Could not seed initial pages to ${website.siteName}:`, err);
         });
+      if (instance.siteName && instance.siteName !== website.siteName) {
+        await ctx.bench
+          .publishWebsite(instance.siteName, renderedPages, { published: isPublished })
+          .catch((err) => {
+            console.warn(`Could not seed initial pages to ERP site ${instance.siteName}:`, err);
+          });
       }
       if (ctx.health) {
         await ctx.health.waitForHealthy(website.hostname);
@@ -448,15 +455,19 @@ export class WebsitePublishHandler implements JobHandler {
     if (!website) return;
 
     if (ctx.bench) {
+      if (!(await ctx.bench.hasSite(website.siteName))) {
+        const adminPassword = await resolveAdminPassword(instance, ctx);
+        await ctx.bench.ensureWebsiteSite(website.siteName, website.hostname, adminPassword);
+      }
       const normalizedPages = normalizeWebsitePages(website.pages);
       const renderedPages = normalizedPages.map((page) =>
         renderFrappeWebsitePage(website, page, website.customDomain ?? website.hostname),
       );
       // Publish to website site
-      await ctx.bench.publishWebsite(website.siteName, renderedPages);
+      await ctx.bench.publishWebsite(website.siteName, renderedPages, { published: true });
       // Also sync pages directly to the ERPNext instance site so they appear in Desk Web Pages
       if (instance.siteName && instance.siteName !== website.siteName) {
-        await ctx.bench.publishWebsite(instance.siteName, renderedPages).catch((err) => {
+        await ctx.bench.publishWebsite(instance.siteName, renderedPages, { published: true }).catch((err) => {
           console.warn(`Note: Could not sync Web Pages to ERP instance ${instance.siteName}:`, err);
         });
       }
@@ -480,6 +491,163 @@ export class WebsitePublishHandler implements JobHandler {
       targetId: website.id,
       summary: `Published ${website.title} (v${updated.version})`,
       metadata: { version: updated.version, pages: updated.pages.length },
+    });
+  }
+}
+
+const FRAPPE_SYSTEM_ROUTES = new Set([
+  'login',
+  'me',
+  '404',
+  'about',
+  'update-password',
+  'update-profile',
+  'third_party_apps',
+  'message',
+  'error',
+  'robots.txt',
+  'sitemap.xml',
+]);
+
+function normalizeFrappeRouteSlug(fp: FrappeFetchedWebPage): string {
+  const raw = (fp.route || fp.name || '').trim().toLowerCase();
+  const stripped = raw.replace(/^\/+/, '').replace(/\/+$/, '');
+  if (!stripped || stripped === 'index') return 'home';
+  return stripped
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/-{2,}/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60);
+}
+
+function parseFrappeModifiedMs(modified?: string | null): number {
+  if (!modified) return 0;
+  const isoCandidate = modified.includes('T') ? modified : modified.replace(' ', 'T');
+  const parsed = Date.parse(isoCandidate);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+export class WebsiteSyncHandler implements JobHandler {
+  readonly type = 'website-sync' as const;
+
+  async execute(job: ProvisioningJob, instance: Instance, ctx: JobExecutionContext): Promise<void> {
+    const website = await ctx.uow.websites.findByInstanceId(instance.id);
+    if (!website) return;
+
+    let mergedPages: WebsitePage[] = normalizeWebsitePages(website.pages);
+    let importedCount = 0;
+
+    if (ctx.bench) {
+      const siteCandidates = Array.from(
+        new Set([instance.siteName, website.siteName].filter((s): s is string => Boolean(s))),
+      );
+      const fetchedBySite = await Promise.all(
+        siteCandidates.map((site) =>
+          ctx.bench!.fetchFrappeWebPages(site).catch((err) => {
+            console.warn(`Note: Could not fetch Web Pages from ${site}:`, err);
+            return [] as FrappeFetchedWebPage[];
+          }),
+        ),
+      );
+      const allFrappePages = fetchedBySite.flat();
+      const websiteUpdatedMs = Date.parse(website.updatedAt) || 0;
+      const bySlug = new Map<string, WebsitePage>(mergedPages.map((p) => [p.slug, p]));
+
+      for (const fp of allFrappePages) {
+        const slug = normalizeFrappeRouteSlug(fp);
+        if (!slug) continue;
+        const isPlatformManaged = fp.name.startsWith('platform-website-');
+        if (!isPlatformManaged && FRAPPE_SYSTEM_ROUTES.has(slug)) continue;
+
+        const htmlContent = (fp.main_section_html || fp.main_section || '').trim();
+        if (!htmlContent || htmlContent.includes('This website is not published yet')) continue;
+
+        const existing = bySlug.get(slug);
+        if (!existing) {
+          if (isPlatformManaged) continue;
+          const importedPage: WebsitePage = {
+            id: `pg_${randomUUID().slice(0, 8)}`,
+            slug,
+            title: (fp.title || slug).slice(0, 80),
+            metaTitle: (fp.meta_title || fp.title || slug).slice(0, 120),
+            metaDescription: (fp.meta_description || '').slice(0, 200),
+            blocks: [
+              {
+                ...newWebsiteBlock('custom-content', `blk_${randomUUID().slice(0, 8)}`),
+                heading: fp.title || slug,
+                customHtml: htmlContent,
+                customCss: fp.css || '',
+              },
+            ],
+          };
+          mergedPages = [...mergedPages, importedPage];
+          bySlug.set(slug, importedPage);
+          importedCount += 1;
+          continue;
+        }
+
+        // If a non-platform page in Frappe was edited more recently than our builder snapshot, reflect it back
+        if (!isPlatformManaged && parseFrappeModifiedMs(fp.modified) > websiteUpdatedMs) {
+          const updatedPage: WebsitePage = {
+            ...existing,
+            title: (fp.title || existing.title).slice(0, 80),
+            metaTitle: (fp.meta_title || fp.title || existing.metaTitle).slice(0, 120),
+            metaDescription: (fp.meta_description || existing.metaDescription).slice(0, 200),
+            blocks: [
+              {
+                ...newWebsiteBlock('custom-content', `blk_${randomUUID().slice(0, 8)}`),
+                heading: fp.title || existing.title,
+                customHtml: htmlContent,
+                customCss: fp.css || '',
+              },
+            ],
+          };
+          mergedPages = mergedPages.map((p) => (p.slug === slug ? updatedPage : p));
+          bySlug.set(slug, updatedPage);
+          importedCount += 1;
+        }
+      }
+
+      if (await ctx.isCancelled(job.id)) return;
+
+      if (importedCount > 0) {
+        await ctx.uow.websites.update(website.id, { pages: mergedPages });
+      }
+
+      const renderedPages = mergedPages.map((page) =>
+        renderFrappeWebsitePage(website, page, website.customDomain ?? website.hostname),
+      );
+      const isPublished = website.status === 'published';
+      if (website.siteName && (await ctx.bench.hasSite(website.siteName))) {
+        await ctx.bench
+          .publishWebsite(website.siteName, renderedPages, { published: isPublished })
+          .catch((err) => {
+            console.warn(`Note: Could not push synced pages to ${website.siteName}:`, err);
+          });
+      }
+      if (instance.siteName && instance.siteName !== website.siteName) {
+        await ctx.bench
+          .publishWebsite(instance.siteName, renderedPages, { published: isPublished })
+          .catch((err) => {
+            console.warn(`Note: Could not push synced pages to ${instance.siteName}:`, err);
+          });
+      }
+    } else {
+      await ctx.sleep(450);
+    }
+
+    if (await ctx.isCancelled(job.id)) return;
+
+    await ctx.eventBus.emit({
+      type: 'website.updated',
+      module: 'websites',
+      targetType: 'website',
+      targetId: website.id,
+      summary:
+        importedCount > 0
+          ? `Synchronized ${mergedPages.length} pages with Frappe (${importedCount} imported from Desk)`
+          : `Synchronized ${mergedPages.length} pages with Frappe Desk`,
+      metadata: { pageCount: mergedPages.length, importedCount },
     });
   }
 }
@@ -514,11 +682,15 @@ export class WebsiteDomainHandler implements JobHandler {
       });
     } else {
       if (ctx.bench && website.customDomain) {
+        if (!(await ctx.bench.hasSite(website.siteName))) {
+          const adminPassword = await resolveAdminPassword(instance, ctx);
+          await ctx.bench.ensureWebsiteSite(website.siteName, website.hostname, adminPassword);
+        }
         await ctx.bench.addDomain(website.siteName, website.customDomain);
         await ctx.bench.setHostname(website.siteName, website.customDomain);
-        if (ctx.domainIngress) {
-          await ctx.domainIngress.configure(website.customDomain, 'website');
-        }
+      }
+      if (ctx.domainIngress && website.customDomain) {
+        await ctx.domainIngress.configure(website.customDomain, 'website');
       }
       await ctx.uow.websites.update(website.id, {
         customDomainStatus: 'active',

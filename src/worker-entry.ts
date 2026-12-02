@@ -97,6 +97,138 @@ async function main(): Promise<void> {
     defaultErpnextAdminPassword: config.ERPNEXT_ADMIN_PASSWORD,
   });
 
+async function reconcileIngressAndSites(
+  uow: UnitOfWork,
+  bench?: BenchClient,
+  domainIngress?: TraefikFileIngress,
+): Promise<void> {
+  if (!bench && !domainIngress) return;
+  try {
+    const [instances, websites] = await Promise.all([
+      uow.instances.listAll(),
+      uow.websites.listAll(),
+    ]);
+
+    for (const instance of instances) {
+      if (instance.status === 'deleting') continue;
+      if (instance.status === 'ready' && bench && instance.hostname !== instance.siteName) {
+        try {
+          if (await bench.hasSite(instance.siteName)) {
+            await bench.addDomain(instance.siteName, instance.hostname);
+          }
+        } catch (err) {
+          console.warn(`[reconcile] Failed to link hostname ${instance.hostname}:`, err);
+        }
+      }
+      if (
+        instance.customDomain &&
+        (instance.customDomainStatus === 'active' || instance.customDomainStatus === 'configuring')
+      ) {
+        if (bench) {
+          try {
+            if (await bench.hasSite(instance.siteName)) {
+              await bench.addDomain(instance.siteName, instance.customDomain);
+            }
+          } catch (err) {
+            console.warn(
+              `[reconcile] Failed linking ERP custom domain ${instance.customDomain} to Bench:`,
+              err,
+            );
+          }
+        }
+        try {
+          if (domainIngress) {
+            await domainIngress.configure(instance.customDomain, 'erp');
+          }
+          if (instance.customDomainStatus === 'configuring') {
+            await uow.instances.update(instance.id, {
+              customDomainStatus: 'active',
+              customDomainVerifiedAt: instance.customDomainVerifiedAt ?? new Date().toISOString(),
+              customDomainError: null,
+            });
+          }
+        } catch (err) {
+          console.warn(
+            `[reconcile] Failed writing ingress route for ERP custom domain ${instance.customDomain}:`,
+            err,
+          );
+        }
+      }
+    }
+
+    for (const website of websites) {
+      if (website.siteStatus === 'ready' && bench && website.hostname !== website.siteName) {
+        try {
+          if (await bench.hasSite(website.siteName)) {
+            await bench.addDomain(website.siteName, website.hostname);
+          }
+        } catch (err) {
+          console.warn(`[reconcile] Failed to link website host ${website.hostname}:`, err);
+        }
+      }
+      if (
+        website.customDomain &&
+        (website.customDomainStatus === 'active' || website.customDomainStatus === 'configuring')
+      ) {
+        if (bench) {
+          try {
+            if (await bench.hasSite(website.siteName)) {
+              await bench.addDomain(website.siteName, website.customDomain);
+            }
+          } catch (err) {
+            console.warn(
+              `[reconcile] Failed linking website custom domain ${website.customDomain} to Bench:`,
+              err,
+            );
+          }
+        }
+        try {
+          if (domainIngress) {
+            await domainIngress.configure(website.customDomain, 'website');
+          }
+          if (website.customDomainStatus === 'configuring') {
+            await uow.websites.update(website.id, {
+              customDomainStatus: 'active',
+              customDomainVerifiedAt: website.customDomainVerifiedAt ?? new Date().toISOString(),
+              customDomainError: null,
+            });
+          }
+        } catch (err) {
+          console.warn(
+            `[reconcile] Failed writing ingress route for website custom domain ${website.customDomain}:`,
+            err,
+          );
+        }
+      }
+      const primaryDomain = website.customDomain ?? website.hostname;
+      for (const alias of website.domainAliases) {
+        if (alias.status === 'active' || alias.status === 'configuring') {
+          try {
+            if (domainIngress) {
+              await domainIngress.configureWebsiteAlias(alias.domain, primaryDomain);
+            }
+            if (alias.status === 'configuring') {
+              await uow.websites.updateAlias(alias.id, {
+                status: 'active',
+                verifiedAt: alias.verifiedAt ?? new Date().toISOString(),
+                error: null,
+              });
+            }
+          } catch (err) {
+            console.warn(
+              `[reconcile] Failed reconciling website alias ${alias.domain}:`,
+              err,
+            );
+          }
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('[reconcile] Startup ingress reconciliation encountered an error:', err);
+  }
+}
+
+  await reconcileIngressAndSites(uow, bench, domainIngress);
   worker.start();
   console.log(
     `ERPNext Provisioning Worker started [db=${config.persistenceMode}, provisioning=${config.provisioningMode}, ingress=${config.ingressMode}]`,

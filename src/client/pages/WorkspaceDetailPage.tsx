@@ -179,14 +179,14 @@ export function WorkspaceDetailPage({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full md:w-auto shrink-0">
           {instance.status === 'ready' && (
             <>
               <a
                 href={instance.url}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
                 Open ERPNext
                 <ExternalLink className="w-3.5 h-3.5" />
@@ -194,7 +194,7 @@ export function WorkspaceDetailPage({
               <button
                 type="button"
                 onClick={() => onOpenWebsiteBuilder(instance.id)}
-                className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+                className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
               >
                 <LayoutTemplate className="w-3.5 h-3.5" />
                 {website ? 'Open Website Builder' : 'Attach Website'}
@@ -204,7 +204,7 @@ export function WorkspaceDetailPage({
                   href={`/sites/${encodeURIComponent(website.slug)}`}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-emerald-700 dark:text-emerald-300 bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 rounded-lg hover:bg-emerald-50 dark:hover:bg-emerald-950/30 transition-colors whitespace-nowrap shrink-0"
+                  className="col-span-2 sm:col-span-1 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-emerald-700 dark:text-emerald-300 bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 rounded-lg hover:bg-emerald-50 dark:hover:bg-emerald-950/30 transition-colors whitespace-nowrap shrink-0"
                 >
                   View Site
                   <ExternalLink className="w-3.5 h-3.5" />
@@ -224,7 +224,7 @@ export function WorkspaceDetailPage({
                   'Provisioning stopped.',
                 )
               }
-              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 rounded-lg hover:bg-red-100 transition-colors whitespace-nowrap shrink-0"
+              className="col-span-2 sm:col-span-1 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 rounded-lg hover:bg-red-100 transition-colors whitespace-nowrap shrink-0"
             >
               <StopCircle className="w-3.5 h-3.5" />
               Stop Provisioning
@@ -242,7 +242,7 @@ export function WorkspaceDetailPage({
                   'Provisioning re-queued for clean Bench run.',
                 )
               }
-              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="col-span-2 sm:col-span-1 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               <RefreshCw className="w-3.5 h-3.5" />
               Retry Provisioning
@@ -304,12 +304,12 @@ export function WorkspaceDetailPage({
                 )}
               </div>
 
-              <div className="grid grid-cols-5 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
                 {LIFECYCLE_STEPS.map((step, idx) => {
                   const completed =
                     instance.status === 'ready' || (activeStepIndex >= 0 && idx <= activeStepIndex);
                   return (
-                    <div key={step} className="space-y-2">
+                    <div key={step} className="space-y-1.5 min-w-0">
                       <div
                         className={`h-1.5 rounded-full ${
                           instance.status === 'failed' && idx === 0
@@ -319,7 +319,7 @@ export function WorkspaceDetailPage({
                               : 'bg-slate-200 dark:bg-slate-800'
                         }`}
                       />
-                      <p className="text-[11px] sm:text-xs capitalize text-slate-600 dark:text-slate-400 truncate">
+                      <p className="text-xs capitalize text-slate-600 dark:text-slate-400">
                         {step}
                       </p>
                     </div>
@@ -355,11 +355,11 @@ export function WorkspaceDetailPage({
                   maxLength={100}
                   value={renameValue}
                   onChange={(e) => setRenameValue(e.target.value)}
-                  className="flex-1 min-h-[40px] px-3 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                  className="flex-1 min-h-[44px] px-3 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
                 />
                 <button
                   type="submit"
-                  className="min-h-[40px] px-4 py-2 text-xs font-medium text-white bg-slate-900 dark:bg-slate-100 dark:text-slate-900 rounded-lg hover:opacity-90 transition-opacity whitespace-nowrap shrink-0"
+                  className="min-h-[44px] px-4 py-2 text-xs font-medium text-white bg-slate-900 dark:bg-slate-100 dark:text-slate-900 rounded-lg hover:opacity-90 transition-opacity whitespace-nowrap shrink-0"
                 >
                   Update Display Name
                 </button>
@@ -440,7 +440,7 @@ export function WorkspaceDetailPage({
                   value={deleteConfirmHost}
                   onChange={(e) => setDeleteConfirmHost(e.target.value)}
                   placeholder={instance.hostname}
-                  className="w-full min-h-[40px] px-3 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                  className="w-full min-h-[44px] px-3 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
                 />
               </div>
               <button
@@ -596,7 +596,7 @@ export function WorkspaceDetailPage({
 
             {revealed ? (
               <div className="space-y-3 p-4 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="min-w-0">
                     <div className="text-xs text-slate-500 dark:text-slate-400">Username</div>
                     <div className="text-sm font-mono text-slate-900 dark:text-slate-100 truncate">
@@ -606,7 +606,7 @@ export function WorkspaceDetailPage({
                   <button
                     type="button"
                     onClick={() => void copyText('user', revealed.username)}
-                    className="min-h-[38px] inline-flex items-center gap-1 px-3 py-1 text-xs border border-slate-200 dark:border-slate-700 rounded-md hover:bg-white dark:hover:bg-slate-800 shrink-0"
+                    className="min-h-[44px] inline-flex items-center gap-1 px-3 py-1.5 text-xs border border-slate-200 dark:border-slate-700 rounded-md hover:bg-white dark:hover:bg-slate-800 shrink-0"
                   >
                     {copiedField === 'user' ? (
                       <Check className="w-3.5 h-3.5 text-emerald-600" />
@@ -616,8 +616,8 @@ export function WorkspaceDetailPage({
                     Copy
                   </button>
                 </div>
-                <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
-                  <div className="min-w-0">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                  <div className="min-w-0 flex-1">
                     <div className="text-xs text-slate-500 dark:text-slate-400">Password</div>
                     <div className="text-sm font-mono text-slate-900 dark:text-slate-100 break-all">
                       {revealed.password}
@@ -626,7 +626,7 @@ export function WorkspaceDetailPage({
                   <button
                     type="button"
                     onClick={() => void copyText('pw', revealed.password)}
-                    className="min-h-[38px] inline-flex items-center gap-1 px-3 py-1 text-xs border border-slate-200 dark:border-slate-700 rounded-md hover:bg-white dark:hover:bg-slate-800 shrink-0"
+                    className="min-h-[44px] inline-flex items-center gap-1 px-3 py-1.5 text-xs border border-slate-200 dark:border-slate-700 rounded-md hover:bg-white dark:hover:bg-slate-800 shrink-0"
                   >
                     {copiedField === 'pw' ? (
                       <Check className="w-3.5 h-3.5 text-emerald-600" />
@@ -952,12 +952,12 @@ export function WorkspaceDetailPage({
                         value={restoreConfirmHost}
                         onChange={(e) => setRestoreConfirmHost(e.target.value)}
                         placeholder={`Type ${instance.hostname} to confirm restore`}
-                        className="flex-1 min-h-[40px] px-3 py-1.5 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                        className="flex-1 min-h-[44px] px-3 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
                       />
                       <button
                         type="submit"
                         disabled={restoreConfirmHost.trim() !== instance.hostname}
-                        className="min-h-[40px] px-4 py-1.5 text-xs font-medium text-white bg-amber-600 hover:bg-amber-700 disabled:opacity-40 rounded-lg whitespace-nowrap"
+                        className="min-h-[44px] px-4 py-2 text-xs font-medium text-white bg-amber-600 hover:bg-amber-700 disabled:opacity-40 rounded-lg whitespace-nowrap"
                       >
                         Confirm Safe Restore
                       </button>

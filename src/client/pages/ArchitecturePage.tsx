@@ -221,7 +221,7 @@ export function ArchitecturePage({ currentUser }: ArchitecturePageProps) {
                     Handlers: {mod.handlers.join(', ')}
                   </div>
                 </div>
-                <div className="sm:text-right shrink-0 flex sm:flex-col gap-3 sm:gap-0.5">
+                <div className="sm:text-right shrink-0 flex flex-wrap sm:flex-col gap-2 sm:gap-0.5">
                   {Object.entries(mod.metrics).map(([k, v]) => (
                     <div
                       key={k}
@@ -393,7 +393,7 @@ export function ArchitecturePage({ currentUser }: ArchitecturePageProps) {
                     {hook.lastStatusCode ? ` (HTTP ${hook.lastStatusCode})` : ''}
                   </div>
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
                   <button
                     type="button"
                     onClick={async () => {
@@ -403,7 +403,7 @@ export function ArchitecturePage({ currentUser }: ArchitecturePageProps) {
                       );
                       await loadWebhooks();
                     }}
-                    className="min-h-[36px] inline-flex items-center gap-1 px-3 py-1.5 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                    className="min-h-[40px] inline-flex items-center gap-1 px-3 py-1.5 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
                   >
                     <Send className="w-3 h-3" />
                     Test
@@ -414,7 +414,7 @@ export function ArchitecturePage({ currentUser }: ArchitecturePageProps) {
                       await api.toggleWebhook(hook.id, !hook.active);
                       await loadWebhooks();
                     }}
-                    className="min-h-[36px] px-3 py-1.5 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                    className="min-h-[40px] px-3 py-1.5 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
                   >
                     {hook.active ? 'Pause' : 'Resume'}
                   </button>
@@ -424,7 +424,7 @@ export function ArchitecturePage({ currentUser }: ArchitecturePageProps) {
                       await api.deleteWebhook(hook.id);
                       await loadWebhooks();
                     }}
-                    className="p-2 text-slate-400 hover:text-red-600"
+                    className="min-w-[40px] min-h-[40px] flex items-center justify-center text-slate-400 hover:text-red-600"
                     aria-label="Delete webhook"
                   >
                     <Trash2 className="w-4 h-4" />

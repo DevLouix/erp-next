@@ -38,6 +38,7 @@ export type JobType =
   | 'install-app'
   | 'website-provision'
   | 'website-publish'
+  | 'website-sync'
   | 'website-domain'
   | 'website-domain-alias';
 

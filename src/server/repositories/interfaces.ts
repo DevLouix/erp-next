@@ -74,6 +74,7 @@ export interface CreateWebsiteData {
   slug: string;
   templateId: WebsiteTemplateId;
   title: string;
+  tagline?: string;
   accentColor: string;
   pages: WebsitePage[];
   siteSettings?: WebsiteSiteSettings;

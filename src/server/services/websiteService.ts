@@ -74,8 +74,19 @@ export class WebsiteService {
     }
 
     const template = getWebsiteTemplate(templateId);
+    const pages = createTemplatePages(template.id, () => `blk_${randomUUID().slice(0, 8)}`);
     const slug = `${instance.siteName.split('.')[0]}-site`.slice(0, 80);
     const webHost = `${instance.siteName.split('.')[0]}-web.${this.baseDomain}`;
+    const initialTagline = template.tagline || 'Connected directly to your ERPNext operational core.';
+    const initialSiteSettings = normalizeWebsiteSiteSettings(
+      {
+        ...defaultWebsiteSiteSettings(instance.companyName, initialTagline),
+        ...template.recommendedSettings,
+        homePageSlug: resolveHomePageSlug(pages, template.recommendedSettings.homePageSlug),
+      },
+      instance.companyName,
+      initialTagline,
+    );
 
     const website = await this.uow.websites.create({
       instanceId: instance.id,
@@ -84,12 +95,10 @@ export class WebsiteService {
       slug,
       templateId: template.id,
       title: instance.companyName,
+      tagline: initialTagline,
       accentColor: template.accentColor,
-      pages: createTemplatePages(template.id, () => `blk_${randomUUID().slice(0, 8)}`),
-      siteSettings: defaultWebsiteSiteSettings(
-        instance.companyName,
-        'Connected directly to your ERPNext operational core.',
-      ),
+      pages,
+      siteSettings: initialSiteSettings,
       redirects: [],
     });
 
@@ -129,12 +138,24 @@ export class WebsiteService {
   ): Promise<Website> {
     const website = await this.getFor(user, websiteId);
     const template = getWebsiteTemplate(templateId);
+    const nextPages = createTemplatePages(template.id, () => `blk_${randomUUID().slice(0, 8)}`);
+    const nextSettings = normalizeWebsiteSiteSettings(
+      {
+        ...website.siteSettings,
+        ...template.recommendedSettings,
+        homePageSlug: resolveHomePageSlug(nextPages, template.recommendedSettings.homePageSlug),
+      },
+      website.title,
+      template.tagline || website.tagline,
+    );
     const updated = await this.uow.websites.update(
       website.id,
       {
         templateId: template.id,
         accentColor: template.accentColor,
-        pages: createTemplatePages(template.id, () => `blk_${randomUUID().slice(0, 8)}`),
+        tagline: website.tagline || template.tagline,
+        pages: nextPages,
+        siteSettings: nextSettings,
         status: 'draft',
       },
       expectedVersion,

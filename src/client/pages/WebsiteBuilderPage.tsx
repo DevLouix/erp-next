@@ -3,11 +3,14 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
+  ChevronDown,
+  ChevronRight,
   Copy,
   Download,
   ExternalLink,
   Globe,
   Home,
+  LayoutGrid,
   LayoutTemplate,
   Monitor,
   Plus,
@@ -21,7 +24,13 @@ import {
 import type {
   Instance,
   Website,
+  WebsiteBlock,
+  WebsiteBlockAlign,
+  WebsiteBlockItem,
+  WebsiteBlockSurface,
   WebsiteBlockType,
+  WebsiteButtonStyle,
+  WebsiteCornerRadius,
   WebsiteFontPairing,
   WebsiteHeaderStyle,
   WebsiteNavLink,
@@ -33,6 +42,7 @@ import type {
   WebsiteTrailingSlashMode,
 } from '../../shared/types.js';
 import {
+  BLOCK_VARIANT_OPTIONS,
   defaultWebsiteSiteSettings,
   listWebsiteTemplates,
   newWebsiteBlock,
@@ -41,8 +51,12 @@ import {
   normalizeWebsiteSiteSettings,
   resolveHomePageSlug,
 } from '../../shared/templates.js';
+import { renderSharedWebsitePage } from '../../shared/siteRenderer.js';
 import {
-  WEBSITE_BLOCK_TYPES,
+  WEBSITE_BLOCK_ALIGNS,
+  WEBSITE_BLOCK_SURFACES,
+  WEBSITE_BUTTON_STYLES,
+  WEBSITE_CORNER_RADII,
   WEBSITE_FONT_PAIRINGS,
   WEBSITE_HEADER_STYLES,
   WEBSITE_THEME_PRESETS,
@@ -64,70 +78,124 @@ type BuilderTab = 'pages' | 'settings' | 'redirects' | 'domains';
 type MobilePane = 'editor' | 'preview';
 type PreviewViewport = 'desktop' | 'tablet' | 'mobile';
 
-const THEME_LABELS: Record<WebsiteThemePreset, string> = {
-  'editorial-light': 'Editorial Light',
-  'executive-slate': 'Executive Slate (Dark)',
-  'warm-stone': 'Warm Stone',
-  'high-contrast': 'High Contrast',
+const THEME_META: Record<
+  WebsiteThemePreset,
+  { label: string; bgHex: string; inkHex: string }
+> = {
+  'editorial-light': { label: 'Editorial Light', bgHex: '#ffffff', inkHex: '#17231f' },
+  'executive-slate': { label: 'Executive Slate', bgHex: '#0f172a', inkHex: '#f8fafc' },
+  'warm-stone': { label: 'Warm Stone', bgHex: '#faf8f5', inkHex: '#1c1917' },
+  'high-contrast': { label: 'High Contrast', bgHex: '#f4f4f5', inkHex: '#09090b' },
+  'obsidian-noir': { label: 'Obsidian Noir', bgHex: '#09090b', inkHex: '#fafafa' },
+  'midnight-emerald': { label: 'Midnight Emerald', bgHex: '#061a15', inkHex: '#f3f7f5' },
+  'nordic-frost': { label: 'Nordic Frost', bgHex: '#f5f8fc', inkHex: '#0f1c2e' },
+  'cobalt-studio': { label: 'Cobalt Studio', bgHex: '#eff4ff', inkHex: '#0b1220' },
 };
 
 const FONT_LABELS: Record<WebsiteFontPairing, string> = {
   'jakarta-dm': 'Plus Jakarta Sans + DM Sans',
-  'playfair-source': 'Playfair Display + Source Sans',
-  'manrope-mono': 'Manrope Geometric',
+  'playfair-source': 'Playfair Display + Source Sans 3',
+  'manrope-mono': 'Manrope + IBM Plex Mono',
   'bricolage-public': 'Bricolage Grotesque + Public Sans',
+  'outfit-jakarta': 'Outfit + Plus Jakarta Sans',
+  'cormorant-dm': 'Cormorant Garamond + DM Sans',
 };
 
+const CORNER_RADIUS_LABELS: Record<WebsiteCornerRadius, string> = {
+  sharp: 'Sharp Architectural (4px)',
+  balanced: 'Balanced Modern (14px)',
+  soft: 'Soft Organic (24px)',
+};
+
+const BUTTON_STYLE_LABELS: Record<WebsiteButtonStyle, string> = {
+  pill: 'Pill Capsule',
+  rounded: 'Rounded Rectangle',
+  square: 'Crisp Square',
+};
+
+const BLOCK_SURFACE_LABELS: Record<WebsiteBlockSurface, string> = {
+  default: 'Canvas',
+  muted: 'Soft Muted',
+  contrast: 'High Contrast',
+  accent: 'Brand Accent',
+};
+
+interface BlockCatalogEntry {
+  type: WebsiteBlockType;
+  label: string;
+  category: 'Hero & Layout' | 'Commerce & Showcase' | 'Trust & Data' | 'Conversion';
+  summary: string;
+}
+
+const BLOCK_CATALOG: BlockCatalogEntry[] = [
+  { type: 'hero', label: 'Hero Banner', category: 'Hero & Layout', summary: 'Split, centered, or full-bleed headline with dual CTAs.' },
+  { type: 'bento-grid', label: 'Bento Grid', category: 'Hero & Layout', summary: 'Asymmetric mosaic highlights for capabilities and architecture.' },
+  { type: 'split-content', label: 'Split Content', category: 'Hero & Layout', summary: 'Balanced copy column paired with visual frame or photo.' },
+  { type: 'gallery', label: 'Visual Gallery', category: 'Hero & Layout', summary: 'Widescreen portfolio, lookbook, or architecture gallery.' },
+  { type: 'custom-content', label: 'Custom HTML', category: 'Hero & Layout', summary: 'Sanitized HTML markup or custom embedded tables.' },
+
+  { type: 'product-showcase', label: 'Product Showcase', category: 'Commerce & Showcase', summary: 'Catalog items with pricing, badges, imagery, and CTAs.' },
+  { type: 'feature-grid', label: 'Feature Grid', category: 'Commerce & Showcase', summary: 'Clean multi-column capabilities or service pillars.' },
+  { type: 'comparison-table', label: 'Comparison Table', category: 'Commerce & Showcase', summary: 'Two-column feature matrix or technical specification table.' },
+  { type: 'timeline', label: 'Process / Timeline', category: 'Commerce & Showcase', summary: 'Numbered rollout phases or chronological changelog.' },
+  { type: 'video-embed', label: 'Video Embed', category: 'Commerce & Showcase', summary: 'Responsive YouTube, Vimeo, or MP4 walkthrough frame.' },
+
+  { type: 'stats', label: 'KPI Metrics Strip', category: 'Trust & Data', summary: 'Tabular figures highlighting SLA, volume, and savings.' },
+  { type: 'logo-strip', label: 'Logo Bar', category: 'Trust & Data', summary: 'Partner, client, or publication trust wordmarks.' },
+  { type: 'testimonials', label: 'Testimonials', category: 'Trust & Data', summary: 'Verified executive quotes with role and company credit.' },
+  { type: 'case-studies', label: 'Case Studies', category: 'Trust & Data', summary: 'Outcome briefs with measurable lift and category tags.' },
+  { type: 'team', label: 'Leadership / Team', category: 'Trust & Data', summary: 'Principal profiles with monograms or portrait imagery.' },
+
+  { type: 'pricing', label: 'Pricing & Retainers', category: 'Conversion', summary: 'Plan comparison tiers with highlighted recommendation.' },
+  { type: 'faq', label: 'FAQ Accordion', category: 'Conversion', summary: 'Expandable objections and onboarding answers.' },
+  { type: 'newsletter', label: 'Newsletter Signup', category: 'Conversion', summary: 'Email subscription band routed straight to inquiry events.' },
+  { type: 'cta', label: 'Call to Action Band', category: 'Conversion', summary: 'Focused conversion banner with dual action links.' },
+  { type: 'contact', label: 'Contact & RFQ Form', category: 'Conversion', summary: 'Live lead intake form connected to your ERP pipeline.' },
+];
+
+const BLOCK_LABEL_MAP: Record<WebsiteBlockType, string> = Object.fromEntries(
+  BLOCK_CATALOG.map((c) => [c.type, c.label]),
+) as Record<WebsiteBlockType, string>;
+
 const ITEM_BLOCK_TYPES = new Set<WebsiteBlockType>([
+  'bento-grid',
+  'product-showcase',
+  'gallery',
   'feature-grid',
   'stats',
+  'comparison-table',
+  'timeline',
   'pricing',
   'testimonials',
   'case-studies',
-  'faq',
+  'team',
   'logo-strip',
+  'faq',
 ]);
 
-const CTA_BLOCK_TYPES = new Set<WebsiteBlockType>(['hero', 'split-content', 'cta', 'contact']);
+const CTA_BLOCK_TYPES = new Set<WebsiteBlockType>([
+  'hero',
+  'split-content',
+  'video-embed',
+  'newsletter',
+  'cta',
+  'contact',
+]);
+const SECONDARY_CTA_BLOCK_TYPES = new Set<WebsiteBlockType>([
+  'hero',
+  'split-content',
+  'video-embed',
+  'cta',
+]);
 const IMAGE_BLOCK_TYPES = new Set<WebsiteBlockType>(['hero', 'split-content']);
-
-function previewThemeClasses(preset: WebsiteThemePreset): {
-  canvas: string;
-  card: string;
-  mutedText: string;
-  border: string;
-} {
-  switch (preset) {
-    case 'executive-slate':
-      return {
-        canvas: 'bg-slate-950 text-slate-50',
-        card: 'bg-slate-900 border-slate-800',
-        mutedText: 'text-slate-300',
-        border: 'border-slate-800',
-      };
-    case 'warm-stone':
-      return {
-        canvas: 'bg-stone-50 text-stone-900',
-        card: 'bg-white border-stone-200',
-        mutedText: 'text-stone-600',
-        border: 'border-stone-200',
-      };
-    case 'high-contrast':
-      return {
-        canvas: 'bg-white text-zinc-950',
-        card: 'bg-zinc-50 border-zinc-900',
-        mutedText: 'text-zinc-700',
-        border: 'border-zinc-900',
-      };
-    default:
-      return {
-        canvas: 'bg-white text-slate-900',
-        card: 'bg-slate-50 border-slate-200',
-        mutedText: 'text-slate-600',
-        border: 'border-slate-200',
-      };
-  }
-}
+const ITEM_MEDIA_TYPES = new Set<WebsiteBlockType>(['product-showcase', 'gallery', 'team']);
+const ITEM_ACTION_TYPES = new Set<WebsiteBlockType>([
+  'product-showcase',
+  'pricing',
+  'bento-grid',
+  'case-studies',
+  'feature-grid',
+]);
 
 function testRedirectMatch(
   rules: WebsiteRedirectRule[],
@@ -210,7 +278,9 @@ export function WebsiteBuilderPage({
   const [redirects, setRedirects] = useState<WebsiteRedirectRule[]>([]);
   const [redirectProbe, setRedirectProbe] = useState('');
   const [activePageId, setActivePageId] = useState<string>('');
-  const [newBlockType, setNewBlockType] = useState<WebsiteBlockType>('feature-grid');
+  const [expandedBlocks, setExpandedBlocks] = useState<Record<string, boolean>>({});
+  const [showBlockLibrary, setShowBlockLibrary] = useState(false);
+  const [newBlockType, setNewBlockType] = useState<WebsiteBlockType>('bento-grid');
   const [domainInput, setDomainInput] = useState('');
   const [aliasInput, setAliasInput] = useState('');
 
@@ -226,10 +296,18 @@ export function WebsiteBuilderPage({
       );
       setRedirects(normalizeWebsiteRedirects(website.redirects));
       setPages(normalizedPages);
-      setActivePageId((prev) =>
-        normalizedPages.some((p) => p.id === prev) ? prev : normalizedPages[0]?.id ?? '',
-      );
+      const nextActiveId = normalizedPages.some((p) => p.id === activePageId)
+        ? activePageId
+        : normalizedPages[0]?.id ?? '';
+      setActivePageId(nextActiveId);
+      const firstBlockId = normalizedPages.find((p) => p.id === nextActiveId)?.blocks[0]?.id;
+      if (firstBlockId) {
+        setExpandedBlocks((prev) =>
+          Object.keys(prev).length === 0 ? { [firstBlockId]: true } : prev,
+        );
+      }
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [website]);
 
   const activePage = pages.find((p) => p.id === activePageId) ?? pages[0] ?? null;
@@ -260,11 +338,33 @@ export function WebsiteBuilderPage({
     : '';
 
   const templates = listWebsiteTemplates();
-  const previewTheme = previewThemeClasses(siteSettings.themePreset);
   const redirectTestResult = useMemo(
     () => testRedirectMatch(redirects, redirectProbe),
     [redirects, redirectProbe],
   );
+
+  const draftWebsiteSnapshot: Website | null = useMemo(() => {
+    if (!website) return null;
+    return {
+      ...website,
+      title: title || website.title,
+      tagline,
+      accentColor,
+      logoUrl,
+      siteSettings,
+      pages,
+      redirects,
+    };
+  }, [website, title, tagline, accentColor, logoUrl, siteSettings, pages, redirects]);
+
+  const livePreviewHtml = useMemo(() => {
+    if (!draftWebsiteSnapshot || !activePage) return '';
+    return renderSharedWebsitePage(draftWebsiteSnapshot, activePage, draftWebsiteSnapshot.hostname, {
+      preview: true,
+      previewPageSwitchLinks: true,
+      bannerText: '',
+    });
+  }, [draftWebsiteSnapshot, activePage]);
 
   const run = async (fn: () => Promise<void>, okMessage: string) => {
     setBusy(true);
@@ -281,19 +381,25 @@ export function WebsiteBuilderPage({
     }
   };
 
+  const toggleBlockExpanded = (blockId: string) => {
+    setExpandedBlocks((prev) => ({ ...prev, [blockId]: !prev[blockId] }));
+  };
+
   const addPage = () => {
     const idx = pages.length + 1;
     const id = `pg_${Date.now()}`;
+    const heroBlock = newWebsiteBlock('hero', `blk_${Date.now()}`);
     const created: WebsitePage = {
       id,
       slug: `page-${idx}`,
       title: `Page ${idx}`,
       metaTitle: `Page ${idx}`,
       metaDescription: '',
-      blocks: [newWebsiteBlock('hero', `blk_${Date.now()}`)],
+      blocks: [heroBlock],
     };
     setPages([...pages, created]);
     setActivePageId(id);
+    setExpandedBlocks((prev) => ({ ...prev, [heroBlock.id]: true }));
   };
 
   const duplicateActivePage = () => {
@@ -356,31 +462,34 @@ export function WebsiteBuilderPage({
     }
   };
 
-  const addBlock = () => {
+  const addBlockOfType = (type: WebsiteBlockType) => {
     if (!activePage) return;
-    const block = newWebsiteBlock(newBlockType, `blk_${Date.now()}`);
-    if (ITEM_BLOCK_TYPES.has(newBlockType)) {
-      block.items = [{ title: 'New highlight item', body: 'Describe the outcome or specification.', meta: '' }];
-    }
+    const block = newWebsiteBlock(type, `blk_${Date.now()}`);
     setPages(
       pages.map((p) => (p.id === activePage.id ? { ...p, blocks: [...(p.blocks ?? []), block] } : p)),
     );
+    setExpandedBlocks((prev) => ({ ...prev, [block.id]: true }));
+    setShowBlockLibrary(false);
   };
 
-  const updateBlock = (
-    blockId: string,
-    patch: Partial<{
-      eyebrow: string;
-      heading: string;
-      body: string;
-      ctaLabel: string;
-      ctaHref: string;
-      imageUrl: string;
-      imageAlt: string;
-      customHtml: string;
-      customCss: string;
-    }>,
-  ) => {
+  const duplicateBlock = (blockId: string) => {
+    if (!activePage) return;
+    const blocks = activePage.blocks ?? [];
+    const idx = blocks.findIndex((b) => b.id === blockId);
+    if (idx < 0) return;
+    const src = blocks[idx]!;
+    const clone: WebsiteBlock = {
+      ...src,
+      id: `blk_${Date.now()}`,
+      items: (src.items ?? []).map((it) => ({ ...it })),
+    };
+    const nextBlocks = [...blocks];
+    nextBlocks.splice(idx + 1, 0, clone);
+    setPages(pages.map((p) => (p.id === activePage.id ? { ...p, blocks: nextBlocks } : p)));
+    setExpandedBlocks((prev) => ({ ...prev, [clone.id]: true }));
+  };
+
+  const updateBlock = (blockId: string, patch: Partial<WebsiteBlock>) => {
     if (!activePage) return;
     setPages(
       pages.map((p) =>
@@ -403,7 +512,25 @@ export function WebsiteBuilderPage({
               ...p,
               blocks: (p.blocks ?? []).map((b) =>
                 b.id === blockId
-                  ? { ...b, items: [...(b.items ?? []), { title: 'Item title', body: 'Item description', meta: '' }] }
+                  ? {
+                      ...b,
+                      items: [
+                        ...(b.items ?? []),
+                        {
+                          title:
+                            b.type === 'comparison-table'
+                              ? 'New capability | Included | Not available'
+                              : 'New highlight item',
+                          body: 'Describe the outcome or specification clearly.',
+                          meta: '',
+                          badge: '',
+                          imageUrl: '',
+                          href: '',
+                          ctaLabel: '',
+                          highlighted: false,
+                        },
+                      ],
+                    }
                   : b,
               ),
             }
@@ -415,7 +542,7 @@ export function WebsiteBuilderPage({
   const updateBlockItem = (
     blockId: string,
     idx: number,
-    patch: Partial<{ title: string; body: string; meta: string }>,
+    patch: Partial<WebsiteBlockItem>,
   ) => {
     if (!activePage) return;
     setPages(
@@ -535,37 +662,18 @@ export function WebsiteBuilderPage({
   };
 
   const exportStaticHtml = () => {
-    if (!website || !activePage) return;
-    const esc = (s: string) =>
-      s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    const sections = (activePage.blocks ?? [])
-      .map(
-        (b) => `<section style="padding:48px 24px;border-bottom:1px solid #e2e8f0;">
-        ${b.eyebrow ? `<p style="color:${accentColor};font-size:12px;font-weight:600;">${esc(b.eyebrow)}</p>` : ''}
-        <h2 style="font-size:24px;margin:8px 0;">${esc(b.heading)}</h2>
-        ${b.body ? `<p style="color:#475569;max-width:640px;line-height:1.6;">${esc(b.body)}</p>` : ''}
-        ${
-          (b.items ?? []).length
-            ? `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px;margin-top:20px;">${(b.items ?? [])
-                .map(
-                  (it) => `<div style="padding:16px;border:1px solid #e2e8f0;border-radius:8px;background:#f8fafc;">
-                    <strong>${esc(it.title)}</strong>
-                    ${it.body ? `<p style="font-size:13px;color:#475569;">${esc(it.body)}</p>` : ''}
-                    ${it.meta ? `<p style="font-size:12px;color:#64748b;">${esc(it.meta)}</p>` : ''}
-                  </div>`,
-                )
-                .join('')}</div>`
-            : ''
-        }
-      </section>`,
-      )
-      .join('\n');
-    const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(activePage.metaTitle || activePage.title)} - ${esc(title)}</title><meta name="description" content="${esc(activePage.metaDescription)}"></head><body style="margin:0;font-family:system-ui,sans-serif;color:#0f172a;"><header style="padding:16px 24px;border-bottom:1px solid #e2e8f0;display:flex;justify-content:space-between;align-items:center;"><strong>${esc(title)}</strong>${siteSettings.showHeaderCta ? `<span style="background:${accentColor};color:#fff;padding:6px 12px;border-radius:6px;font-size:12px;">${esc(siteSettings.headerCtaLabel || 'Contact us')}</span>` : ''}</header><main>${sections}</main><footer style="padding:20px 24px;border-top:1px solid #e2e8f0;font-size:12px;color:#64748b;">${esc(siteSettings.footerText || title)}</footer></body></html>`;
+    if (!draftWebsiteSnapshot || !activePage) return;
+    const html = renderSharedWebsitePage(
+      draftWebsiteSnapshot,
+      activePage,
+      draftWebsiteSnapshot.hostname,
+      { preview: false },
+    );
     const blob = new Blob([html], { type: 'text/html' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${website.slug}-${activePage.slug}.html`;
+    a.download = `${draftWebsiteSnapshot.slug}-${activePage.slug}.html`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -762,56 +870,71 @@ export function WebsiteBuilderPage({
         </div>
       )}
 
-      {/* Template Picker */}
+      {/* Template Picker (8 Flagship Archetypes) */}
       {currentInstance && !website && (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-5">
           <div>
             <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-              Choose a starting template for {currentInstance.companyName}
+              Choose a flagship starter architecture for {currentInstance.companyName}
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              Creates a public-facing website on its own dedicated host while keeping your ERPNext Admin side isolated at {erpAdminHost}/app.
+              Each template initializes multi-page layouts, typography pairings, and curated blocks on its dedicated public host while keeping {erpAdminHost}/app isolated.
             </p>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {templates.map((tpl) => (
-              <div
-                key={tpl.id}
-                className="p-5 rounded-xl border border-slate-200 dark:border-slate-800 flex flex-col justify-between gap-4 hover:border-emerald-600 transition-colors"
-              >
-                <div>
-                  <div className="flex items-center justify-between">
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+            {templates.map((tpl) => {
+              const preset = tpl.recommendedSettings.themePreset ?? 'editorial-light';
+              const themeInfo = THEME_META[preset];
+              return (
+                <div
+                  key={tpl.id}
+                  className="p-5 rounded-xl border border-slate-200 dark:border-slate-800 flex flex-col justify-between gap-4 hover:border-emerald-600 transition-colors"
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                        {tpl.category}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className="w-3.5 h-3.5 rounded-sm border border-black/15"
+                          style={{ backgroundColor: themeInfo.bgHex }}
+                          title={themeInfo.label}
+                          aria-hidden="true"
+                        />
+                        <span
+                          className="w-3.5 h-3.5 rounded-sm border border-black/15"
+                          style={{ backgroundColor: tpl.accentColor }}
+                          aria-hidden="true"
+                        />
+                      </div>
+                    </div>
                     <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                       {tpl.name}
                     </h4>
-                    <span
-                      className="w-4 h-4 rounded-sm border border-black/10"
-                      style={{ backgroundColor: tpl.accentColor }}
-                      aria-hidden="true"
-                    />
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5 leading-relaxed">
+                      {tpl.description}
+                    </p>
+                    <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-2.5 font-mono">
+                      {tpl.pages.length} pages · {tpl.pages.map((p) => `/${p.slug}`).join(', ')}
+                    </p>
                   </div>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5">
-                    {tpl.description}
-                  </p>
-                  <p className="text-xs text-slate-400 dark:text-slate-500 mt-2 font-mono">
-                    {tpl.pages.length} starter pages ({tpl.pages.map((p) => `/${p.slug}`).join(', ')})
-                  </p>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      void run(async () => {
+                        await api.createWebsite(currentInstance.id, tpl.id);
+                      }, `Provisioned ${tpl.name} website.`)
+                    }
+                    className="w-full min-h-[44px] px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    Use {tpl.name}
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() =>
-                    void run(async () => {
-                      await api.createWebsite(currentInstance.id, tpl.id);
-                    }, `Provisioned ${tpl.name} website.`)
-                  }
-                  className="w-full min-h-[44px] px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap"
-                >
-                  Use {tpl.name}
-                </button>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
@@ -856,7 +979,7 @@ export function WebsiteBuilderPage({
                 {(
                   [
                     ['pages', 'Pages & Blocks'],
-                    ['settings', 'Site Settings'],
+                    ['settings', 'Design & Settings'],
                     ['redirects', `Redirects (${redirects.length})`],
                     ['domains', 'Domains & Aliases'],
                   ] as const
@@ -1009,208 +1132,480 @@ export function WebsiteBuilderPage({
                         </div>
                       </div>
 
-                      <div className="space-y-3 max-h-[500px] overflow-y-auto pr-1">
-                        {(activePage.blocks ?? []).map((blk, i) => (
-                          <div
-                            key={blk.id}
-                            className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2.5"
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-xs font-mono text-slate-500 dark:text-slate-400 truncate">
-                                {i + 1}. {blk.type}
-                              </span>
-                              <div className="flex items-center gap-1 shrink-0">
+                      {/* Blocks Stack */}
+                      <div className="space-y-3 max-h-[560px] overflow-y-auto pr-1">
+                        {(activePage.blocks ?? []).map((blk, i) => {
+                          const isExpanded = Boolean(expandedBlocks[blk.id]);
+                          const variants = BLOCK_VARIANT_OPTIONS[blk.type] ?? [];
+                          const blockLabel = BLOCK_LABEL_MAP[blk.type] ?? blk.type;
+                          return (
+                            <div
+                              key={blk.id}
+                              className="rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 overflow-hidden"
+                            >
+                              <div className="flex items-center justify-between gap-2 p-2.5 sm:px-3">
                                 <button
                                   type="button"
-                                  onClick={() => moveBlock(blk.id, -1)}
-                                  className="min-w-[38px] min-h-[38px] flex items-center justify-center text-slate-400 hover:text-slate-700"
-                                  aria-label="Move block up"
+                                  onClick={() => toggleBlockExpanded(blk.id)}
+                                  className="flex-1 min-w-0 flex items-center gap-2 text-left min-h-[36px]"
                                 >
-                                  <ArrowUp className="w-3.5 h-3.5" />
+                                  {isExpanded ? (
+                                    <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                                  ) : (
+                                    <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                                  )}
+                                  <div className="min-w-0">
+                                    <div className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+                                      {i + 1}. {blockLabel}
+                                    </div>
+                                    <div className="text-[11px] text-slate-500 truncate">
+                                      {blk.heading || blk.eyebrow || blk.type}
+                                    </div>
+                                  </div>
                                 </button>
-                                <button
-                                  type="button"
-                                  onClick={() => moveBlock(blk.id, 1)}
-                                  className="min-w-[38px] min-h-[38px] flex items-center justify-center text-slate-400 hover:text-slate-700"
-                                  aria-label="Move block down"
-                                >
-                                  <ArrowDown className="w-3.5 h-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => removeBlock(blk.id)}
-                                  className="min-w-[38px] min-h-[38px] flex items-center justify-center text-slate-400 hover:text-red-600"
-                                  aria-label="Remove block"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                            </div>
-
-                            <input
-                              type="text"
-                              value={blk.eyebrow}
-                              onChange={(e) => updateBlock(blk.id, { eyebrow: e.target.value })}
-                              placeholder="Eyebrow label (optional)"
-                              className="w-full min-h-[38px] px-2.5 py-1 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
-                            />
-                            <input
-                              type="text"
-                              value={blk.heading}
-                              onChange={(e) => updateBlock(blk.id, { heading: e.target.value })}
-                              placeholder="Section heading"
-                              className="w-full min-h-[40px] px-2.5 py-1.5 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
-                            />
-                            <textarea
-                              rows={2}
-                              value={blk.body}
-                              onChange={(e) => updateBlock(blk.id, { body: e.target.value })}
-                              placeholder="Section copy..."
-                              className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
-                            />
-
-                            {CTA_BLOCK_TYPES.has(blk.type) && (
-                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                                <input
-                                  type="text"
-                                  value={blk.ctaLabel}
-                                  onChange={(e) => updateBlock(blk.id, { ctaLabel: e.target.value })}
-                                  placeholder="CTA Button Label"
-                                  className="w-full min-h-[38px] px-2.5 py-1 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
-                                />
-                                <input
-                                  type="text"
-                                  value={blk.ctaHref}
-                                  onChange={(e) => updateBlock(blk.id, { ctaHref: e.target.value })}
-                                  placeholder="CTA Link (/contact or https://...)"
-                                  className="w-full min-h-[38px] px-2.5 py-1 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
-                                />
-                              </div>
-                            )}
-
-                            {IMAGE_BLOCK_TYPES.has(blk.type) && (
-                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                                <input
-                                  type="url"
-                                  value={blk.imageUrl}
-                                  onChange={(e) => updateBlock(blk.id, { imageUrl: e.target.value })}
-                                  placeholder="Image URL (https://...)"
-                                  className="w-full min-h-[38px] px-2.5 py-1 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
-                                />
-                                <input
-                                  type="text"
-                                  value={blk.imageAlt}
-                                  onChange={(e) => updateBlock(blk.id, { imageAlt: e.target.value })}
-                                  placeholder="Image Alt Description"
-                                  className="w-full min-h-[38px] px-2.5 py-1 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
-                                />
-                              </div>
-                            )}
-
-                            {blk.type === 'custom-content' && (
-                              <textarea
-                                rows={3}
-                                value={blk.customHtml ?? ''}
-                                onChange={(e) => updateBlock(blk.id, { customHtml: e.target.value })}
-                                placeholder="Custom / Frappe synced HTML markup..."
-                                className="w-full px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
-                              />
-                            )}
-
-                            <details className="text-xs text-slate-500">
-                              <summary className="cursor-pointer select-none py-1 font-medium">
-                                Block Custom CSS
-                              </summary>
-                              <textarea
-                                rows={2}
-                                value={blk.customCss ?? ''}
-                                onChange={(e) => updateBlock(blk.id, { customCss: e.target.value })}
-                                placeholder=".hero { padding-top: 6rem; }"
-                                className="mt-1.5 w-full px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
-                              />
-                            </details>
-
-                            {/* Structured Items Editor (always shows + Add Item for item-bearing block types) */}
-                            {(ITEM_BLOCK_TYPES.has(blk.type) || (blk.items ?? []).length > 0) && (
-                              <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-slate-800">
-                                {(blk.items ?? []).map((item, itemIdx) => (
-                                  <div
-                                    key={itemIdx}
-                                    className="p-2.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1.5"
+                                <div className="flex items-center gap-0.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => moveBlock(blk.id, -1)}
+                                    className="min-w-[34px] min-h-[34px] flex items-center justify-center text-slate-400 hover:text-slate-700"
+                                    aria-label="Move block up"
                                   >
-                                    <div className="flex items-center gap-2">
+                                    <ArrowUp className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => moveBlock(blk.id, 1)}
+                                    className="min-w-[34px] min-h-[34px] flex items-center justify-center text-slate-400 hover:text-slate-700"
+                                    aria-label="Move block down"
+                                  >
+                                    <ArrowDown className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => duplicateBlock(blk.id)}
+                                    className="min-w-[34px] min-h-[34px] flex items-center justify-center text-slate-400 hover:text-emerald-600"
+                                    aria-label="Duplicate block"
+                                  >
+                                    <Copy className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => removeBlock(blk.id)}
+                                    className="min-w-[34px] min-h-[34px] flex items-center justify-center text-slate-400 hover:text-red-600"
+                                    aria-label="Remove block"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+
+                              {isExpanded && (
+                                <div className="p-3 pt-2 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+                                  {/* Layout Controls Row */}
+                                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                                    <div>
+                                      <label className="block text-[10px] font-medium text-slate-500 mb-0.5">
+                                        Surface Band
+                                      </label>
+                                      <select
+                                        value={blk.surface ?? 'default'}
+                                        onChange={(e) =>
+                                          updateBlock(blk.id, {
+                                            surface: e.target.value as WebsiteBlockSurface,
+                                          })
+                                        }
+                                        className="w-full min-h-[34px] px-2 py-1 text-[11px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded"
+                                      >
+                                        {WEBSITE_BLOCK_SURFACES.map((s) => (
+                                          <option key={s} value={s}>
+                                            {BLOCK_SURFACE_LABELS[s]}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                    <div>
+                                      <label className="block text-[10px] font-medium text-slate-500 mb-0.5">
+                                        Alignment
+                                      </label>
+                                      <select
+                                        value={blk.align ?? 'left'}
+                                        onChange={(e) =>
+                                          updateBlock(blk.id, {
+                                            align: e.target.value as WebsiteBlockAlign,
+                                          })
+                                        }
+                                        className="w-full min-h-[34px] px-2 py-1 text-[11px] capitalize bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded"
+                                      >
+                                        {WEBSITE_BLOCK_ALIGNS.map((al) => (
+                                          <option key={al} value={al}>
+                                            {al}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                    {variants.length > 0 && (
+                                      <div className="col-span-2 sm:col-span-1">
+                                        <label className="block text-[10px] font-medium text-slate-500 mb-0.5">
+                                          Layout Variant
+                                        </label>
+                                        <select
+                                          value={blk.variant || variants[0]!.value}
+                                          onChange={(e) =>
+                                            updateBlock(blk.id, { variant: e.target.value })
+                                          }
+                                          className="w-full min-h-[34px] px-2 py-1 text-[11px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded"
+                                        >
+                                          {variants.map((v) => (
+                                            <option key={v.value} value={v.value}>
+                                              {v.label}
+                                            </option>
+                                          ))}
+                                        </select>
+                                      </div>
+                                    )}
+                                  </div>
+
+                                  <input
+                                    type="text"
+                                    value={blk.eyebrow}
+                                    onChange={(e) => updateBlock(blk.id, { eyebrow: e.target.value })}
+                                    placeholder="Eyebrow label (optional)"
+                                    className="w-full min-h-[38px] px-2.5 py-1 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
+                                  />
+                                  <input
+                                    type="text"
+                                    value={blk.heading}
+                                    onChange={(e) => updateBlock(blk.id, { heading: e.target.value })}
+                                    placeholder="Section heading"
+                                    className="w-full min-h-[40px] px-2.5 py-1.5 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
+                                  />
+                                  <textarea
+                                    rows={2}
+                                    value={blk.body}
+                                    onChange={(e) => updateBlock(blk.id, { body: e.target.value })}
+                                    placeholder="Section copy..."
+                                    className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
+                                  />
+
+                                  {CTA_BLOCK_TYPES.has(blk.type) && (
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                                       <input
                                         type="text"
-                                        value={item.title}
-                                        onChange={(e) =>
-                                          updateBlockItem(blk.id, itemIdx, { title: e.target.value })
-                                        }
-                                        placeholder="Item title"
-                                        className="flex-1 min-h-[36px] px-2 py-1 text-xs font-medium bg-transparent border border-slate-200 dark:border-slate-700 rounded"
+                                        value={blk.ctaLabel}
+                                        onChange={(e) => updateBlock(blk.id, { ctaLabel: e.target.value })}
+                                        placeholder="Primary Button Label"
+                                        className="w-full min-h-[38px] px-2.5 py-1 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
                                       />
+                                      <input
+                                        type="text"
+                                        value={blk.ctaHref}
+                                        onChange={(e) => updateBlock(blk.id, { ctaHref: e.target.value })}
+                                        placeholder="Primary Link (/contact or https://...)"
+                                        className="w-full min-h-[38px] px-2.5 py-1 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
+                                      />
+                                    </div>
+                                  )}
+
+                                  {SECONDARY_CTA_BLOCK_TYPES.has(blk.type) && (
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                      <input
+                                        type="text"
+                                        value={blk.secondaryCtaLabel ?? ''}
+                                        onChange={(e) =>
+                                          updateBlock(blk.id, { secondaryCtaLabel: e.target.value })
+                                        }
+                                        placeholder="Secondary Button (optional)"
+                                        className="w-full min-h-[38px] px-2.5 py-1 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
+                                      />
+                                      <input
+                                        type="text"
+                                        value={blk.secondaryCtaHref ?? ''}
+                                        onChange={(e) =>
+                                          updateBlock(blk.id, { secondaryCtaHref: e.target.value })
+                                        }
+                                        placeholder="Secondary Link (/services)"
+                                        className="w-full min-h-[38px] px-2.5 py-1 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
+                                      />
+                                    </div>
+                                  )}
+
+                                  {IMAGE_BLOCK_TYPES.has(blk.type) && (
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                      <input
+                                        type="url"
+                                        value={blk.imageUrl}
+                                        onChange={(e) => updateBlock(blk.id, { imageUrl: e.target.value })}
+                                        placeholder="Image URL (https://... optional)"
+                                        className="w-full min-h-[38px] px-2.5 py-1 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
+                                      />
+                                      <input
+                                        type="text"
+                                        value={blk.imageAlt}
+                                        onChange={(e) => updateBlock(blk.id, { imageAlt: e.target.value })}
+                                        placeholder="Image Alt / Visual Caption"
+                                        className="w-full min-h-[38px] px-2.5 py-1 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
+                                      />
+                                    </div>
+                                  )}
+
+                                  {blk.type === 'video-embed' && (
+                                    <div>
+                                      <input
+                                        type="url"
+                                        value={blk.embedUrl ?? ''}
+                                        onChange={(e) => updateBlock(blk.id, { embedUrl: e.target.value })}
+                                        placeholder="YouTube, Vimeo, or HTTPS .mp4 URL"
+                                        className="w-full min-h-[38px] px-2.5 py-1 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
+                                      />
+                                    </div>
+                                  )}
+
+                                  {blk.type === 'custom-content' && (
+                                    <textarea
+                                      rows={3}
+                                      value={blk.customHtml ?? ''}
+                                      onChange={(e) => updateBlock(blk.id, { customHtml: e.target.value })}
+                                      placeholder="Custom / Frappe synced HTML markup..."
+                                      className="w-full px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
+                                    />
+                                  )}
+
+                                  <details className="text-xs text-slate-500">
+                                    <summary className="cursor-pointer select-none py-1 font-medium">
+                                      Block Custom CSS
+                                    </summary>
+                                    <textarea
+                                      rows={2}
+                                      value={blk.customCss ?? ''}
+                                      onChange={(e) => updateBlock(blk.id, { customCss: e.target.value })}
+                                      placeholder=".hero { padding-top: 6rem; }"
+                                      className="mt-1.5 w-full px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
+                                    />
+                                  </details>
+
+                                  {(ITEM_BLOCK_TYPES.has(blk.type) || (blk.items ?? []).length > 0) && (
+                                    <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                                      {(blk.items ?? []).map((item, itemIdx) => (
+                                        <div
+                                          key={itemIdx}
+                                          className="p-2.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1.5"
+                                        >
+                                          <div className="flex items-center gap-2">
+                                            <input
+                                              type="text"
+                                              value={item.title}
+                                              onChange={(e) =>
+                                                updateBlockItem(blk.id, itemIdx, { title: e.target.value })
+                                              }
+                                              placeholder={
+                                                blk.type === 'comparison-table'
+                                                  ? 'Feature | Ours | Legacy'
+                                                  : 'Item title'
+                                              }
+                                              className="flex-1 min-h-[36px] px-2 py-1 text-xs font-medium bg-transparent border border-slate-200 dark:border-slate-700 rounded"
+                                            />
+                                            <button
+                                              type="button"
+                                              onClick={() => removeBlockItem(blk.id, itemIdx)}
+                                              className="min-w-[34px] min-h-[34px] flex items-center justify-center text-slate-400 hover:text-red-600"
+                                              aria-label="Remove item"
+                                            >
+                                              <Trash2 className="w-3.5 h-3.5" />
+                                            </button>
+                                          </div>
+                                          <input
+                                            type="text"
+                                            value={item.body}
+                                            onChange={(e) =>
+                                              updateBlockItem(blk.id, itemIdx, { body: e.target.value })
+                                            }
+                                            placeholder="Description / subtitle / bio"
+                                            className="w-full min-h-[36px] px-2 py-1 text-xs bg-transparent border border-slate-200 dark:border-slate-700 rounded"
+                                          />
+                                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                            <input
+                                              type="text"
+                                              value={item.meta}
+                                              onChange={(e) =>
+                                                updateBlockItem(blk.id, itemIdx, { meta: e.target.value })
+                                              }
+                                              placeholder={
+                                                blk.type === 'pricing'
+                                                  ? 'Price (e.g. $690 / mo)'
+                                                  : 'Meta / role / price'
+                                              }
+                                              className="w-full min-h-[34px] px-2 py-1 text-[11px] font-mono bg-transparent border border-slate-200 dark:border-slate-700 rounded"
+                                            />
+                                            <input
+                                              type="text"
+                                              value={item.badge ?? ''}
+                                              onChange={(e) =>
+                                                updateBlockItem(blk.id, itemIdx, { badge: e.target.value })
+                                              }
+                                              placeholder="Category / Badge / Step #"
+                                              className="w-full min-h-[34px] px-2 py-1 text-[11px] bg-transparent border border-slate-200 dark:border-slate-700 rounded"
+                                            />
+                                          </div>
+                                          {ITEM_MEDIA_TYPES.has(blk.type) && (
+                                            <input
+                                              type="url"
+                                              value={item.imageUrl ?? ''}
+                                              onChange={(e) =>
+                                                updateBlockItem(blk.id, itemIdx, { imageUrl: e.target.value })
+                                              }
+                                              placeholder="Item photo URL (https://... optional)"
+                                              className="w-full min-h-[34px] px-2 py-1 text-[11px] font-mono bg-transparent border border-slate-200 dark:border-slate-700 rounded"
+                                            />
+                                          )}
+                                          {ITEM_ACTION_TYPES.has(blk.type) && (
+                                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                              <input
+                                                type="text"
+                                                value={item.ctaLabel ?? ''}
+                                                onChange={(e) =>
+                                                  updateBlockItem(blk.id, itemIdx, {
+                                                    ctaLabel: e.target.value,
+                                                  })
+                                                }
+                                                placeholder="Card CTA label (optional)"
+                                                className="w-full min-h-[34px] px-2 py-1 text-[11px] bg-transparent border border-slate-200 dark:border-slate-700 rounded"
+                                              />
+                                              <input
+                                                type="text"
+                                                value={item.href ?? ''}
+                                                onChange={(e) =>
+                                                  updateBlockItem(blk.id, itemIdx, { href: e.target.value })
+                                                }
+                                                placeholder="Card link (/contact)"
+                                                className="w-full min-h-[34px] px-2 py-1 text-[11px] font-mono bg-transparent border border-slate-200 dark:border-slate-700 rounded"
+                                              />
+                                            </div>
+                                          )}
+                                          <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-400 cursor-pointer pt-0.5">
+                                            <input
+                                              type="checkbox"
+                                              checked={Boolean(item.highlighted)}
+                                              onChange={(e) =>
+                                                updateBlockItem(blk.id, itemIdx, {
+                                                  highlighted: e.target.checked,
+                                                })
+                                              }
+                                              className="rounded border-slate-300"
+                                            />
+                                            Highlight / feature this item
+                                          </label>
+                                        </div>
+                                      ))}
                                       <button
                                         type="button"
-                                        onClick={() => removeBlockItem(blk.id, itemIdx)}
-                                        className="min-w-[36px] min-h-[36px] flex items-center justify-center text-slate-400 hover:text-red-600"
-                                        aria-label="Remove item"
+                                        onClick={() => addBlockItem(blk.id)}
+                                        className="min-h-[36px] inline-flex items-center gap-1 text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:underline"
                                       >
-                                        <Trash2 className="w-3.5 h-3.5" />
+                                        <Plus className="w-3.5 h-3.5" />
+                                        Add Item
                                       </button>
                                     </div>
-                                    <input
-                                      type="text"
-                                      value={item.body}
-                                      onChange={(e) =>
-                                        updateBlockItem(blk.id, itemIdx, { body: e.target.value })
-                                      }
-                                      placeholder="Item description"
-                                      className="w-full min-h-[36px] px-2 py-1 text-xs bg-transparent border border-slate-200 dark:border-slate-700 rounded"
-                                    />
-                                    <input
-                                      type="text"
-                                      value={item.meta}
-                                      onChange={(e) =>
-                                        updateBlockItem(blk.id, itemIdx, { meta: e.target.value })
-                                      }
-                                      placeholder="Meta label / price / badge (optional)"
-                                      className="w-full min-h-[36px] px-2 py-1 text-xs font-mono bg-transparent border border-slate-200 dark:border-slate-700 rounded"
-                                    />
-                                  </div>
-                                ))}
-                                <button
-                                  type="button"
-                                  onClick={() => addBlockItem(blk.id)}
-                                  className="min-h-[36px] inline-flex items-center gap-1 text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:underline"
-                                >
-                                  <Plus className="w-3.5 h-3.5" />
-                                  Add Item
-                                </button>
-                              </div>
-                            )}
-                          </div>
-                        ))}
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
                       </div>
 
-                      <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
-                        <select
-                          value={newBlockType}
-                          onChange={(e) => setNewBlockType(e.target.value as WebsiteBlockType)}
-                          className="flex-1 min-h-[44px] sm:min-h-[40px] px-2.5 py-1.5 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
-                        >
-                          {WEBSITE_BLOCK_TYPES.map((t) => (
-                            <option key={t} value={t}>
-                              {t}
-                            </option>
-                          ))}
-                        </select>
-                        <button
-                          type="button"
-                          onClick={addBlock}
-                          className="min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 dark:bg-slate-100 dark:text-slate-900 rounded-lg whitespace-nowrap"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                          Add Block
-                        </button>
+                      {/* Categorized Block Picker & Quick Add */}
+                      <div className="space-y-2.5 pt-2 border-t border-slate-200 dark:border-slate-800">
+                        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                          <select
+                            value={newBlockType}
+                            onChange={(e) => setNewBlockType(e.target.value as WebsiteBlockType)}
+                            className="flex-1 min-h-[44px] sm:min-h-[40px] px-2.5 py-1.5 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                          >
+                            {(
+                              [
+                                'Hero & Layout',
+                                'Commerce & Showcase',
+                                'Trust & Data',
+                                'Conversion',
+                              ] as const
+                            ).map((category) => (
+                              <optgroup key={category} label={category}>
+                                {BLOCK_CATALOG.filter((b) => b.category === category).map((b) => (
+                                  <option key={b.type} value={b.type}>
+                                    {b.label}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            ))}
+                          </select>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => addBlockOfType(newBlockType)}
+                              className="flex-1 sm:flex-none min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 dark:bg-slate-100 dark:text-slate-900 rounded-lg whitespace-nowrap"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              Add Block
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setShowBlockLibrary((v) => !v)}
+                              className="min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                              title="Browse visual block catalog"
+                            >
+                              <LayoutGrid className="w-3.5 h-3.5" />
+                              Catalog
+                            </button>
+                          </div>
+                        </div>
+
+                        {showBlockLibrary && (
+                          <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-3 max-h-[300px] overflow-y-auto">
+                            <div className="flex items-center justify-between">
+                              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                                20 Modular Block Library
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setShowBlockLibrary(false)}
+                                className="text-xs text-slate-500 hover:text-slate-800"
+                              >
+                                Close
+                              </button>
+                            </div>
+                            {(
+                              [
+                                'Hero & Layout',
+                                'Commerce & Showcase',
+                                'Trust & Data',
+                                'Conversion',
+                              ] as const
+                            ).map((category) => (
+                              <div key={category} className="space-y-1.5">
+                                <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                                  {category}
+                                </div>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                  {BLOCK_CATALOG.filter((b) => b.category === category).map((entry) => (
+                                    <button
+                                      key={entry.type}
+                                      type="button"
+                                      onClick={() => addBlockOfType(entry.type)}
+                                      className="p-2 rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-emerald-600 text-left transition-colors"
+                                    >
+                                      <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                                        {entry.label}
+                                      </div>
+                                      <div className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2 mt-0.5">
+                                        {entry.summary}
+                                      </div>
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     </div>
                   )}
@@ -1329,30 +1724,44 @@ export function WebsiteBuilderPage({
 
                     <div className="space-y-3 pt-4 border-t border-slate-200 dark:border-slate-800">
                       <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                        Theme & Typography
+                        Design System Tokens
                       </h4>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div>
-                          <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                            Theme Preset
-                          </label>
-                          <select
-                            value={siteSettings.themePreset}
-                            onChange={(e) =>
-                              setSiteSettings((s) => ({
-                                ...s,
-                                themePreset: e.target.value as WebsiteThemePreset,
-                              }))
-                            }
-                            className="w-full min-h-[42px] px-2.5 py-1.5 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
-                          >
-                            {WEBSITE_THEME_PRESETS.map((preset) => (
-                              <option key={preset} value={preset}>
-                                {THEME_LABELS[preset]}
-                              </option>
-                            ))}
-                          </select>
+                      <div>
+                        <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                          Theme Palette
+                        </label>
+                        <div className="grid grid-cols-2 gap-2">
+                          {WEBSITE_THEME_PRESETS.map((preset) => {
+                            const meta = THEME_META[preset];
+                            const selected = siteSettings.themePreset === preset;
+                            return (
+                              <button
+                                key={preset}
+                                type="button"
+                                onClick={() =>
+                                  setSiteSettings((s) => ({ ...s, themePreset: preset }))
+                                }
+                                className={`min-h-[40px] px-2.5 py-1.5 rounded-lg border text-left flex items-center gap-2 transition-colors ${
+                                  selected
+                                    ? 'border-emerald-600 bg-emerald-50/70 dark:bg-emerald-950/30'
+                                    : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+                                }`}
+                              >
+                                <span
+                                  className="w-4 h-4 rounded border border-black/15 shrink-0"
+                                  style={{ backgroundColor: meta.bgHex }}
+                                  aria-hidden="true"
+                                />
+                                <span className="text-[11px] font-medium text-slate-800 dark:text-slate-100 truncate">
+                                  {meta.label}
+                                </span>
+                              </button>
+                            );
+                          })}
                         </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
                           <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
                             Font Pairing
@@ -1374,6 +1783,49 @@ export function WebsiteBuilderPage({
                             ))}
                           </select>
                         </div>
+                        <div>
+                          <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                            Corner Geometry
+                          </label>
+                          <select
+                            value={siteSettings.cornerRadius ?? 'balanced'}
+                            onChange={(e) =>
+                              setSiteSettings((s) => ({
+                                ...s,
+                                cornerRadius: e.target.value as WebsiteCornerRadius,
+                              }))
+                            }
+                            className="w-full min-h-[42px] px-2.5 py-1.5 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                          >
+                            {WEBSITE_CORNER_RADII.map((cr) => (
+                              <option key={cr} value={cr}>
+                                {CORNER_RADIUS_LABELS[cr]}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                          Button Shape
+                        </label>
+                        <select
+                          value={siteSettings.buttonStyle ?? 'pill'}
+                          onChange={(e) =>
+                            setSiteSettings((s) => ({
+                              ...s,
+                              buttonStyle: e.target.value as WebsiteButtonStyle,
+                            }))
+                          }
+                          className="w-full min-h-[42px] px-2.5 py-1.5 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                        >
+                          {WEBSITE_BUTTON_STYLES.map((bs) => (
+                            <option key={bs} value={bs}>
+                              {BUTTON_STYLE_LABELS[bs]}
+                            </option>
+                          ))}
+                        </select>
                       </div>
                     </div>
 
@@ -1688,13 +2140,13 @@ export function WebsiteBuilderPage({
                       disabled={busy}
                       className="w-full min-h-[44px] px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors"
                     >
-                      Save Site Settings
+                      Save Design & Site Settings
                     </button>
                   </form>
 
                   <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2">
                     <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
-                      Switch Starter Template (replaces draft pages)
+                      Switch Flagship Template (updates pages & recommended tokens)
                     </label>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       {templates.map((t) => (
@@ -1711,11 +2163,19 @@ export function WebsiteBuilderPage({
                               );
                             }, `Switched template to ${t.name}.`)
                           }
-                          className="min-h-[40px] px-2.5 py-2 text-xs border border-slate-200 dark:border-slate-700 rounded-lg text-left hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-45"
+                          className="min-h-[44px] px-2.5 py-2 text-xs border border-slate-200 dark:border-slate-700 rounded-lg text-left hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-45"
                         >
-                          <div className="font-medium text-slate-800 dark:text-slate-200 truncate">
-                            {t.name}
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-medium text-slate-800 dark:text-slate-200 truncate">
+                              {t.name}
+                            </span>
+                            <span
+                              className="w-2.5 h-2.5 rounded-sm shrink-0"
+                              style={{ backgroundColor: t.accentColor }}
+                              aria-hidden="true"
+                            />
                           </div>
+                          <div className="text-[10px] text-slate-400 truncate">{t.category}</div>
                         </button>
                       ))}
                     </div>
@@ -2105,7 +2565,7 @@ export function WebsiteBuilderPage({
               )}
             </div>
 
-            {/* Right Live Multi-Page Preview */}
+            {/* Right Live Multi-Page High-Fidelity Preview */}
             <div
               className={`xl:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden ${
                 mobilePane === 'preview' ? 'block' : 'hidden xl:block'
@@ -2123,213 +2583,67 @@ export function WebsiteBuilderPage({
                   <ExternalLink className="w-3 h-3 shrink-0" />
                 </a>
 
-                <div className="flex items-center gap-1 p-0.5 bg-slate-200/70 dark:bg-slate-800 rounded-md shrink-0">
-                  {(
-                    [
-                      ['desktop', Monitor, 'Desktop preview'],
-                      ['tablet', Tablet, 'Tablet preview'],
-                      ['mobile', Smartphone, 'Mobile preview'],
-                    ] as const
-                  ).map(([vp, Icon, label]) => (
-                    <button
-                      key={vp}
-                      type="button"
-                      onClick={() => setPreviewViewport(vp)}
-                      aria-label={label}
-                      title={label}
-                      className={`min-w-[34px] min-h-[32px] flex items-center justify-center rounded transition-colors ${
-                        previewViewport === vp
-                          ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
-                          : 'text-slate-500 hover:text-slate-900 dark:hover:text-slate-100'
-                      }`}
-                    >
-                      <Icon className="w-3.5 h-3.5" />
-                    </button>
-                  ))}
+                <div className="flex items-center gap-2 flex-wrap">
+                  <div className="flex items-center gap-1 overflow-x-auto max-w-[260px]">
+                    {pages.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => setActivePageId(p.id)}
+                        className={`px-2 py-1 text-[11px] font-medium rounded whitespace-nowrap transition-colors ${
+                          p.id === activePage?.id
+                            ? 'bg-emerald-700 text-white'
+                            : 'text-slate-500 hover:text-slate-900 dark:hover:text-slate-100'
+                        }`}
+                      >
+                        {p.title}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center gap-1 p-0.5 bg-slate-200/70 dark:bg-slate-800 rounded-md shrink-0">
+                    {(
+                      [
+                        ['desktop', Monitor, 'Desktop preview'],
+                        ['tablet', Tablet, 'Tablet preview'],
+                        ['mobile', Smartphone, 'Mobile preview'],
+                      ] as const
+                    ).map(([vp, Icon, label]) => (
+                      <button
+                        key={vp}
+                        type="button"
+                        onClick={() => setPreviewViewport(vp)}
+                        aria-label={label}
+                        title={label}
+                        className={`min-w-[34px] min-h-[32px] flex items-center justify-center rounded transition-colors ${
+                          previewViewport === vp
+                            ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                            : 'text-slate-500 hover:text-slate-900 dark:hover:text-slate-100'
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5" />
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
 
               <div className="bg-slate-100 dark:bg-slate-950 overflow-x-auto">
                 <div
-                  className={`min-h-[540px] transition-all duration-200 ${previewTheme.canvas} ${
+                  className={`transition-all duration-200 ${
                     previewViewport === 'mobile'
-                      ? 'max-w-[390px] mx-auto border-x border-slate-300 dark:border-slate-700'
+                      ? 'w-[390px] max-w-full mx-auto border-x border-slate-300 dark:border-slate-700'
                       : previewViewport === 'tablet'
-                        ? 'max-w-[768px] mx-auto border-x border-slate-300 dark:border-slate-700'
+                        ? 'w-[768px] max-w-full mx-auto border-x border-slate-300 dark:border-slate-700'
                         : 'w-full'
                   }`}
                 >
-                  {siteSettings.announcementEnabled && siteSettings.announcementText && (
-                    <div
-                      className="px-4 py-2 text-xs font-semibold text-white text-center"
-                      style={{ backgroundColor: accentColor }}
-                    >
-                      {siteSettings.announcementText}
-                    </div>
-                  )}
-
-                  <div
-                    className={`flex flex-wrap items-center justify-between gap-3 px-4 sm:px-7 py-4 ${
-                      siteSettings.headerStyle === 'minimal' ? '' : `border-b ${previewTheme.border}`
-                    }`}
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      {logoUrl && (
-                        <img
-                          src={logoUrl}
-                          alt=""
-                          className="w-6 h-6 rounded object-contain shrink-0"
-                          onError={(e) => {
-                            e.currentTarget.style.display = 'none';
-                          }}
-                        />
-                      )}
-                      <span className="font-display font-bold text-base tracking-tight truncate">
-                        {title || website.title}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center gap-3 sm:gap-4 overflow-x-auto max-w-full">
-                      {pages.map((p) => (
-                        <button
-                          key={p.id}
-                          type="button"
-                          onClick={() => setActivePageId(p.id)}
-                          className={`text-xs font-medium whitespace-nowrap min-h-[32px] ${
-                            p.id === activePage?.id
-                              ? 'underline underline-offset-4 font-semibold'
-                              : `${previewTheme.mutedText} hover:opacity-80`
-                          }`}
-                        >
-                          {p.title}
-                        </button>
-                      ))}
-                      {siteSettings.customNavLinks.map((lnk, idx) => (
-                        <span
-                          key={idx}
-                          className={`text-xs font-medium whitespace-nowrap ${previewTheme.mutedText}`}
-                        >
-                          {lnk.label}
-                        </span>
-                      ))}
-                    </div>
-
-                    {siteSettings.showHeaderCta && siteSettings.headerCtaLabel && (
-                      <span
-                        className="px-3 py-1.5 text-xs font-medium text-white rounded-full whitespace-nowrap shrink-0"
-                        style={{ backgroundColor: accentColor }}
-                      >
-                        {siteSettings.headerCtaLabel}
-                      </span>
-                    )}
-                  </div>
-
-                  <div className={`divide-y ${previewTheme.border}`}>
-                    {(activePage?.blocks ?? []).map((blk) => (
-                      <section key={blk.id} className="px-5 sm:px-8 py-8 sm:py-10">
-                        {blk.eyebrow && (
-                          <p
-                            className="text-xs font-semibold uppercase tracking-wider mb-2"
-                            style={{ color: accentColor }}
-                          >
-                            {blk.eyebrow}
-                          </p>
-                        )}
-                        <h3
-                          className={`font-display font-semibold text-balance ${
-                            blk.type === 'hero' ? 'text-xl sm:text-2xl max-w-xl' : 'text-lg'
-                          }`}
-                        >
-                          {blk.heading}
-                        </h3>
-                        {blk.body && (
-                          <p className={`mt-2.5 text-sm max-w-2xl leading-relaxed ${previewTheme.mutedText}`}>
-                            {blk.body}
-                          </p>
-                        )}
-                        {blk.imageUrl && (
-                          <div className="mt-4">
-                            <img
-                              src={blk.imageUrl}
-                              alt={blk.imageAlt || blk.heading}
-                              className="w-full max-h-56 object-cover rounded-xl border border-slate-200 dark:border-slate-700"
-                              onError={(e) => {
-                                e.currentTarget.style.display = 'none';
-                              }}
-                            />
-                          </div>
-                        )}
-                        {blk.customHtml && (
-                          <div className={`mt-3 p-3 rounded-lg border text-xs ${previewTheme.card}`}>
-                            <div className="font-medium mb-1">Custom / Frappe Synced HTML</div>
-                            <div className="font-mono text-[11px] opacity-75 break-all line-clamp-4">
-                              {blk.customHtml.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() || blk.customHtml}
-                            </div>
-                          </div>
-                        )}
-                        {blk.type === 'contact' && (
-                          <div className={`mt-5 p-4 rounded-xl border space-y-2.5 max-w-md ${previewTheme.card}`}>
-                            <div className="text-xs font-semibold">Live Inquiry Form</div>
-                            <div className="grid grid-cols-2 gap-2">
-                              <div className={`px-2.5 py-2 rounded border text-[11px] ${previewTheme.mutedText} ${previewTheme.border}`}>
-                                Name
-                              </div>
-                              <div className={`px-2.5 py-2 rounded border text-[11px] ${previewTheme.mutedText} ${previewTheme.border}`}>
-                                Email
-                              </div>
-                            </div>
-                            <div className={`px-2.5 py-4 rounded border text-[11px] ${previewTheme.mutedText} ${previewTheme.border}`}>
-                              Message...
-                            </div>
-                          </div>
-                        )}
-                        {(blk.items ?? []).length > 0 && (
-                          <div
-                            className={`mt-6 grid gap-4 ${
-                              previewViewport === 'mobile' ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-3'
-                            }`}
-                          >
-                            {(blk.items ?? []).map((item, idx) => (
-                              <div key={idx} className={`p-4 rounded-lg border ${previewTheme.card}`}>
-                                <div className="text-sm font-semibold">{item.title}</div>
-                                {item.body && (
-                                  <p className={`text-xs mt-1 ${previewTheme.mutedText}`}>{item.body}</p>
-                                )}
-                                {item.meta && (
-                                  <p className="text-xs mt-2 font-mono opacity-75">{item.meta}</p>
-                                )}
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                        {blk.ctaLabel && (
-                          <div className="mt-5">
-                            <span
-                              className="inline-block px-4 py-2 text-xs font-medium text-white rounded-full"
-                              style={{ backgroundColor: accentColor }}
-                            >
-                              {blk.ctaLabel}
-                            </span>
-                          </div>
-                        )}
-                      </section>
-                    ))}
-                  </div>
-
-                  <footer
-                    className={`border-t ${previewTheme.border} px-5 sm:px-8 py-5 flex flex-wrap items-center justify-between gap-3 text-xs ${previewTheme.mutedText}`}
-                  >
-                    <span>
-                      {siteSettings.footerText || `${title || website.title}${tagline ? ` · ${tagline}` : ''}`}
-                    </span>
-                    {siteSettings.footerLinks.length > 0 && (
-                      <div className="flex flex-wrap gap-3">
-                        {siteSettings.footerLinks.map((lnk, idx) => (
-                          <span key={idx}>{lnk.label}</span>
-                        ))}
-                      </div>
-                    )}
-                  </footer>
+                  <iframe
+                    title={`Live preview for ${activePage?.title ?? website.title}`}
+                    srcDoc={livePreviewHtml}
+                    sandbox="allow-same-origin"
+                    className="w-full h-[760px] border-0 bg-white block"
+                  />
                 </div>
               </div>
             </div>

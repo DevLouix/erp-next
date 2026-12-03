@@ -417,6 +417,8 @@ export class MemoryUnitOfWork implements UnitOfWork {
         );
         if (existing) throw new DuplicateError('Website already exists for this workspace');
         const now = new Date().toISOString();
+        const defaultTagline = 'Connected directly to your ERPNext operational core.';
+        const tagline = data.tagline ?? defaultTagline;
         const website: Website = {
           id: `web_${randomUUID().slice(0, 8)}`,
           instanceId: data.instanceId,
@@ -427,7 +429,7 @@ export class MemoryUnitOfWork implements UnitOfWork {
           slug: data.slug,
           templateId: data.templateId,
           title: data.title,
-          tagline: 'Connected directly to your ERPNext operational core.',
+          tagline,
           accentColor: data.accentColor,
           logoUrl: '',
           status: 'draft',
@@ -436,7 +438,7 @@ export class MemoryUnitOfWork implements UnitOfWork {
             data.siteSettings ??
             defaultWebsiteSiteSettings(
               data.title,
-              'Connected directly to your ERPNext operational core.',
+              tagline,
             ),
           redirects: data.redirects ?? [],
           customDomain: null,

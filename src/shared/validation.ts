@@ -38,22 +38,34 @@ export const RESERVED_PAGE_SLUGS = new Set([
 ]);
 
 export const WEBSITE_TEMPLATES = [
+  'saas-platform',
+  'luxury-editorial',
+  'retail-commerce',
   'professional-services',
   'modern-manufacturing',
-  'retail-commerce',
   'consulting-studio',
+  'hospitality-venue',
+  'docs-changelog',
 ] as const;
 
 export const WEBSITE_BLOCK_TYPES = [
   'hero',
-  'logo-strip',
+  'bento-grid',
+  'product-showcase',
+  'gallery',
   'feature-grid',
-  'stats',
   'split-content',
+  'stats',
+  'comparison-table',
+  'timeline',
+  'pricing',
   'testimonials',
   'case-studies',
-  'pricing',
+  'team',
+  'logo-strip',
+  'video-embed',
   'faq',
+  'newsletter',
   'cta',
   'contact',
   'custom-content',
@@ -180,6 +192,10 @@ export const WEBSITE_THEME_PRESETS = [
   'executive-slate',
   'warm-stone',
   'high-contrast',
+  'obsidian-noir',
+  'midnight-emerald',
+  'nordic-frost',
+  'cobalt-studio',
 ] as const;
 
 export const WEBSITE_FONT_PAIRINGS = [
@@ -187,10 +203,16 @@ export const WEBSITE_FONT_PAIRINGS = [
   'playfair-source',
   'manrope-mono',
   'bricolage-public',
+  'outfit-jakarta',
+  'cormorant-dm',
 ] as const;
 
 export const WEBSITE_HEADER_STYLES = ['sticky', 'minimal', 'static'] as const;
 export const WEBSITE_TRAILING_SLASH_MODES = ['ignore', 'strip', 'append'] as const;
+export const WEBSITE_CORNER_RADII = ['sharp', 'balanced', 'soft'] as const;
+export const WEBSITE_BUTTON_STYLES = ['pill', 'rounded', 'square'] as const;
+export const WEBSITE_BLOCK_SURFACES = ['default', 'muted', 'contrast', 'accent'] as const;
+export const WEBSITE_BLOCK_ALIGNS = ['left', 'center'] as const;
 
 function isSafeLinkHref(value: string): boolean {
   const v = value.trim();
@@ -307,6 +329,8 @@ export const websiteSiteSettingsSchema = z.object({
     .max(20000)
     .refine(isSafeCustomCss, 'Custom CSS cannot contain HTML tags, @import, or script expressions')
     .optional(),
+  cornerRadius: z.enum(WEBSITE_CORNER_RADII).optional(),
+  buttonStyle: z.enum(WEBSITE_BUTTON_STYLES).optional(),
 });
 
 export const websiteSettingsSchema = z.object({
@@ -432,11 +456,22 @@ export const websiteBlockSchema = z.object({
   imageAlt: z.string().max(240),
   customHtml: z.string().max(20000),
   customCss: z.string().max(10000),
+  variant: z.string().max(48).optional(),
+  surface: z.enum(WEBSITE_BLOCK_SURFACES).optional(),
+  align: z.enum(WEBSITE_BLOCK_ALIGNS).optional(),
+  secondaryCtaLabel: z.string().max(80).optional(),
+  secondaryCtaHref: z.string().max(512).optional(),
+  embedUrl: z.string().max(2048).optional(),
   items: z.array(
     z.object({
       title: z.string().max(160),
       body: z.string().max(1000),
       meta: z.string().max(160),
+      badge: z.string().max(80).optional(),
+      imageUrl: z.string().max(2048).optional(),
+      href: z.string().max(512).optional(),
+      ctaLabel: z.string().max(60).optional(),
+      highlighted: z.boolean().optional(),
     }),
   ),
 });

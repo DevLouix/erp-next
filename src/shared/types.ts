@@ -108,25 +108,39 @@ export interface ProvisioningJob {
 }
 
 export type WebsiteTemplateId =
+  | 'saas-platform'
+  | 'luxury-editorial'
+  | 'retail-commerce'
   | 'professional-services'
   | 'modern-manufacturing'
-  | 'retail-commerce'
-  | 'consulting-studio';
+  | 'consulting-studio'
+  | 'hospitality-venue'
+  | 'docs-changelog';
 
 export type WebsiteThemePreset =
   | 'editorial-light'
   | 'executive-slate'
   | 'warm-stone'
-  | 'high-contrast';
+  | 'high-contrast'
+  | 'obsidian-noir'
+  | 'midnight-emerald'
+  | 'nordic-frost'
+  | 'cobalt-studio';
 
 export type WebsiteFontPairing =
   | 'jakarta-dm'
   | 'playfair-source'
   | 'manrope-mono'
-  | 'bricolage-public';
+  | 'bricolage-public'
+  | 'outfit-jakarta'
+  | 'cormorant-dm';
 
 export type WebsiteHeaderStyle = 'sticky' | 'minimal' | 'static';
 export type WebsiteTrailingSlashMode = 'ignore' | 'strip' | 'append';
+export type WebsiteCornerRadius = 'sharp' | 'balanced' | 'soft';
+export type WebsiteButtonStyle = 'pill' | 'rounded' | 'square';
+export type WebsiteBlockSurface = 'default' | 'muted' | 'contrast' | 'accent';
+export type WebsiteBlockAlign = 'left' | 'center';
 
 export interface WebsiteNavLink {
   label: string;
@@ -163,18 +177,28 @@ export interface WebsiteSiteSettings {
   announcementHref: string;
   analyticsId: string;
   customCss: string;
+  cornerRadius?: WebsiteCornerRadius;
+  buttonStyle?: WebsiteButtonStyle;
 }
 
 export type WebsiteBlockType =
   | 'hero'
-  | 'logo-strip'
+  | 'bento-grid'
+  | 'product-showcase'
+  | 'gallery'
   | 'feature-grid'
-  | 'stats'
   | 'split-content'
+  | 'stats'
+  | 'comparison-table'
+  | 'timeline'
+  | 'pricing'
   | 'testimonials'
   | 'case-studies'
-  | 'pricing'
+  | 'team'
+  | 'logo-strip'
+  | 'video-embed'
   | 'faq'
+  | 'newsletter'
   | 'cta'
   | 'contact'
   | 'custom-content';
@@ -186,6 +210,11 @@ export interface WebsiteBlockItem {
   title: string;
   body: string;
   meta: string;
+  badge?: string;
+  imageUrl?: string;
+  href?: string;
+  ctaLabel?: string;
+  highlighted?: boolean;
 }
 
 export interface WebsiteBlock {
@@ -201,6 +230,12 @@ export interface WebsiteBlock {
   customHtml: string;
   customCss: string;
   items: WebsiteBlockItem[];
+  variant?: string;
+  surface?: WebsiteBlockSurface;
+  align?: WebsiteBlockAlign;
+  secondaryCtaLabel?: string;
+  secondaryCtaHref?: string;
+  embedUrl?: string;
 }
 
 export interface WebsitePage {

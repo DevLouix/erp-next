@@ -4,12 +4,18 @@ import type {
   AuthStatusResponse,
   BackupSnapshotMeta,
   ErpAppId,
+  FrappeSiteFileEntry,
   ImportSummary,
   Instance,
   ProvisioningJob,
   ScalingTier,
   SiteBackup,
   SiteBackupSettings,
+  StorageFolder,
+  StorageObject,
+  StorageScope,
+  StorageSummary,
+  StorageVisibility,
   User,
   UserRole,
   WebhookSubscription,
@@ -482,4 +488,100 @@ export const api = {
 
   deleteWebhook: (id: string) =>
     request<void>(`/api/webhooks/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  // ── Enterprise Storage & Media Vault ───────────────────────────────────────
+  getStorageSummary: () => request<{ summary: StorageSummary }>('/api/storage/summary'),
+
+  listStorageFiles: (filters?: {
+    scope?: StorageScope;
+    instanceId?: string;
+    websiteId?: string;
+    folder?: StorageFolder;
+    visibility?: StorageVisibility;
+  }) => {
+    const params = new URLSearchParams();
+    if (filters?.scope) params.set('scope', filters.scope);
+    if (filters?.instanceId) params.set('instanceId', filters.instanceId);
+    if (filters?.websiteId) params.set('websiteId', filters.websiteId);
+    if (filters?.folder) params.set('folder', filters.folder);
+    if (filters?.visibility) params.set('visibility', filters.visibility);
+    const qs = params.toString();
+    return request<{ files: StorageObject[]; summary: StorageSummary }>(
+      `/api/storage/files${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  uploadStorageFile: async (
+    file: File,
+    options: {
+      scope: StorageScope;
+      instanceId?: string | null;
+      websiteId?: string | null;
+      visibility?: StorageVisibility;
+      folder?: StorageFolder;
+      syncToFrappe?: boolean;
+    },
+  ): Promise<{ file: StorageObject }> => {
+    const headers: Record<string, string> = {
+      'x-operator-user-id': activeOperatorUserId,
+      'Content-Type': file.type || 'application/octet-stream',
+      'x-file-name': encodeURIComponent(file.name),
+      'x-storage-scope': options.scope,
+    };
+    if (sessionBearerToken) {
+      headers.Authorization = `Bearer ${sessionBearerToken}`;
+    }
+    if (options.instanceId) headers['x-instance-id'] = options.instanceId;
+    if (options.websiteId) headers['x-website-id'] = options.websiteId;
+    if (options.visibility) headers['x-storage-visibility'] = options.visibility;
+    if (options.folder) headers['x-storage-folder'] = options.folder;
+    if (options.syncToFrappe) headers['x-sync-frappe'] = 'true';
+
+    const res = await fetch('/api/storage/upload', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body: file,
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      file?: StorageObject;
+      error?: { code?: string; message?: string; fieldErrors?: Record<string, string> };
+    };
+    if (!res.ok) {
+      if (res.status === 401) {
+        sessionBearerToken = null;
+        if (unauthorizedHandler) unauthorizedHandler();
+      }
+      throw new ApiClientError(
+        data.error?.message ?? `Upload failed (${res.status})`,
+        res.status,
+        data.error?.code,
+        data.error?.fieldErrors,
+      );
+    }
+    return { file: data.file! };
+  },
+
+  updateStorageFile: (
+    id: string,
+    patch: { visibility?: StorageVisibility; folder?: StorageFolder; filename?: string },
+  ) =>
+    request<{ file: StorageObject }>(`/api/storage/files/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  deleteStorageFile: (id: string) =>
+    request<void>(`/api/storage/files/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  syncStorageFileToFrappe: (id: string) =>
+    request<{ file: StorageObject }>(
+      `/api/storage/files/${encodeURIComponent(id)}/sync-frappe`,
+      { method: 'POST' },
+    ),
+
+  listFrappeSiteFiles: (instanceId: string) =>
+    request<{ mounted: boolean; siteName: string; files: FrappeSiteFileEntry[] }>(
+      `/api/instances/${encodeURIComponent(instanceId)}/frappe-files`,
+    ),
 };

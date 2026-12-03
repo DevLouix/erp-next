@@ -51,6 +51,11 @@ const runtimeEnvSchema = z.object({
   HEALTHCHECK_TIMEOUT_MS: intString(120_000),
   HEALTHCHECK_INTERVAL_MS: intString(5_000),
 
+  // Platform object & file storage
+  STORAGE_PATH: z.string().optional(),
+  STORAGE_MAX_FILE_MB: intString(20),
+  STORAGE_PUBLIC_BASE_URL: z.string().optional(),
+
   // Traefik custom domain ingress
   CUSTOM_DOMAIN_INGRESS_MODE: z.enum(['disabled', 'traefik-file']).default('disabled'),
   CUSTOM_DOMAIN_ROUTES_DIR: z.string().default('/var/lib/erpnext/custom-domain-routes'),

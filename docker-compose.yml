@@ -61,6 +61,10 @@ services:
       PORT: "3000"
       SERVE_STATIC: "true"
       DATABASE_URL: postgresql://erpnext:${PLATFORM_DB_PASSWORD:-erpnext}@platform-postgres:5432/erpnext_platform
+      BENCH_PATH: ${BENCH_PATH:-/home/frappe/frappe-bench}
+      STORAGE_PATH: ${STORAGE_PATH:-/var/lib/erpnext/storage}
+      STORAGE_MAX_FILE_MB: ${STORAGE_MAX_FILE_MB:-20}
+      STORAGE_PUBLIC_BASE_URL: ${STORAGE_PUBLIC_BASE_URL:-}
     ports:
       # Host port is configurable so this stack can coexist with other
       # containers; the in-container port stays fixed at 3000.
@@ -77,6 +81,8 @@ services:
       retries: 12
       start_period: 45s
     volumes:
+      - platform-storage:/var/lib/erpnext/storage
+      - frappe-sites:/home/frappe/frappe-bench/sites
       - frappe-backups:/home/frappe/frappe-bench/archived-backups:ro
 
   platform-worker:
@@ -369,6 +375,7 @@ services:
 
 volumes:
   platform-postgres-data:
+  platform-storage:
   frappe-db-data:
   frappe-redis-queue-data:
   frappe-sites:

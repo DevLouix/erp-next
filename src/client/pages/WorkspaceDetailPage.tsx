@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   ArrowLeft,
   Check,
+  CloudUpload,
   Copy,
   Cpu,
   DatabaseBackup,
@@ -9,21 +10,29 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  FileText,
+  FolderOpen,
   Globe,
   KeyRound,
   LayoutTemplate,
+  Lock,
   PackagePlus,
   RefreshCw,
   RotateCcw,
   StopCircle,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import type {
   ErpAppId,
+  FrappeSiteFileEntry,
   Instance,
   ProvisioningJob,
   ScalingTier,
   SiteBackup,
+  StorageFolder,
+  StorageObject,
+  StorageVisibility,
   Website,
 } from '../../shared/types.js';
 import {
@@ -42,7 +51,7 @@ interface WorkspaceDetailPageProps {
   onDeleted: () => void;
 }
 
-type DetailTab = 'overview' | 'apps' | 'credentials' | 'domain' | 'backups';
+type DetailTab = 'overview' | 'apps' | 'files' | 'credentials' | 'domain' | 'backups';
 
 const LIFECYCLE_STEPS = ['queued', 'provisioning', 'installing', 'configuring', 'ready'] as const;
 
@@ -72,6 +81,31 @@ export function WorkspaceDetailPage({
   const [restoreTargetId, setRestoreTargetId] = useState<string | null>(null);
   const [restoreConfirmHost, setRestoreConfirmHost] = useState('');
   const [deleteConfirmHost, setDeleteConfirmHost] = useState('');
+  const [workspaceFiles, setWorkspaceFiles] = useState<StorageObject[]>([]);
+  const [frappeSiteFiles, setFrappeSiteFiles] = useState<{
+    mounted: boolean;
+    files: FrappeSiteFileEntry[];
+  }>({ mounted: false, files: [] });
+  const [fileUploadFolder, setFileUploadFolder] = useState<StorageFolder>('documents');
+  const [fileUploadVisibility, setFileUploadVisibility] = useState<StorageVisibility>('private');
+  const [fileUploading, setFileUploading] = useState(false);
+
+  const loadStorageFiles = useCallback(async () => {
+    try {
+      const [vaultRes, frappeRes] = await Promise.all([
+        api.listStorageFiles({ instanceId }),
+        api.listFrappeSiteFiles(instanceId).catch(() => ({
+          mounted: false,
+          siteName: '',
+          files: [],
+        })),
+      ]);
+      setWorkspaceFiles(vaultRes.files);
+      setFrappeSiteFiles({ mounted: frappeRes.mounted, files: frappeRes.files });
+    } catch {
+      // ignore background storage poll issues
+    }
+  }, [instanceId]);
 
   const loadDetail = useCallback(async () => {
     try {
@@ -83,6 +117,7 @@ export function WorkspaceDetailPage({
       setBackups(data.backups);
       setRenameValue((prev) => prev || data.instance.companyName);
       setError(null);
+      void loadStorageFiles();
     } catch (err) {
       if (
         err instanceof ApiClientError &&
@@ -94,7 +129,7 @@ export function WorkspaceDetailPage({
     } finally {
       setLoading(false);
     }
-  }, [instanceId]);
+  }, [instanceId, loadStorageFiles]);
 
   useEffect(() => {
     void loadDetail();
@@ -278,6 +313,7 @@ export function WorkspaceDetailPage({
           [
             ['overview', 'Overview & Jobs'],
             ['apps', `Apps & Scaling (${instance.installedApps.length})`],
+            ['files', `Files & Storage (${workspaceFiles.length})`],
             ['credentials', 'Credentials Vault'],
             ['domain', 'Custom Domain'],
             ['backups', `Backups (${backups.length})`],
@@ -590,6 +626,232 @@ export function WorkspaceDetailPage({
                 );
               })}
             </div>
+          </div>
+        </div>
+      )}
+
+      {tab === 'files' && (
+        <div className="space-y-6">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Workspace File & Document Storage
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Upload invoices, contracts, CSV imports, branding kits, or media assets scoped cleanly to {instance.companyName}.
+                </p>
+              </div>
+              <div className="text-xs font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                {instance.resources.storageUsedGb} / {instance.resources.storageQuotaGb} GB used
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <select
+                value={fileUploadFolder}
+                onChange={(e) => setFileUploadFolder(e.target.value as StorageFolder)}
+                className="min-h-[40px] px-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+              >
+                <option value="documents">Documents & PDFs</option>
+                <option value="media">Website Media</option>
+                <option value="brand">Brand & Logos</option>
+                <option value="archives">Archives & Exports</option>
+                <option value="general">General</option>
+              </select>
+              <select
+                value={fileUploadVisibility}
+                onChange={(e) => setFileUploadVisibility(e.target.value as StorageVisibility)}
+                className="min-h-[40px] px-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+              >
+                <option value="private">Private (Workspace Team)</option>
+                <option value="public">Public (Shareable CDN URL)</option>
+              </select>
+              <label className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg cursor-pointer transition-colors whitespace-nowrap">
+                <Upload className="w-3.5 h-3.5" />
+                {fileUploading ? 'Uploading…' : 'Upload File'}
+                <input
+                  type="file"
+                  multiple
+                  disabled={fileUploading}
+                  className="hidden"
+                  onChange={(e) => {
+                    const selected = e.target.files;
+                    if (!selected || selected.length === 0) return;
+                    setFileUploading(true);
+                    void runAction(async () => {
+                      try {
+                        for (const f of Array.from(selected)) {
+                          await api.uploadStorageFile(f, {
+                            scope: 'workspace',
+                            instanceId: instance.id,
+                            visibility: fileUploadVisibility,
+                            folder: fileUploadFolder,
+                            syncToFrappe: instance.status === 'ready',
+                          });
+                        }
+                        await loadStorageFiles();
+                      } finally {
+                        setFileUploading(false);
+                        e.target.value = '';
+                      }
+                    }, `Uploaded ${selected.length} file(s) to workspace storage.`);
+                  }}
+                />
+              </label>
+            </div>
+
+            {workspaceFiles.length === 0 ? (
+              <div className="p-8 text-center border border-dashed border-slate-200 dark:border-slate-800 rounded-xl text-xs text-slate-500 dark:text-slate-400">
+                <FolderOpen className="w-6 h-6 text-slate-400 mx-auto mb-2" />
+                No files uploaded to this workspace yet.
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+                {workspaceFiles.map((f) => (
+                  <div
+                    key={f.id}
+                    className="p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-8 h-8 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 flex items-center justify-center overflow-hidden shrink-0">
+                        {f.mimeType.startsWith('image/') ? (
+                          <img
+                            src={
+                              f.visibility === 'public' && f.publicUrl
+                                ? f.publicUrl
+                                : `${f.downloadUrl}?inline=1`
+                            }
+                            alt=""
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <FileText className="w-4 h-4 text-slate-400" />
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="font-medium text-slate-900 dark:text-slate-100 truncate">
+                          {f.originalName}
+                        </div>
+                        <div className="text-[11px] font-mono text-slate-500 tabular-nums">
+                          {f.folder} · {(f.sizeBytes / 1024).toFixed(1)} KB · {f.backend.toUpperCase()}
+                          {f.frappeFileUrl ? ` · Frappe ${f.frappeFileUrl}` : ''}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void runAction(async () => {
+                            await api.updateStorageFile(f.id, {
+                              visibility: f.visibility === 'public' ? 'private' : 'public',
+                            });
+                            await loadStorageFiles();
+                          }, `Changed ${f.filename} visibility.`)
+                        }
+                        className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800"
+                      >
+                        {f.visibility === 'public' ? (
+                          <Globe className="w-3 h-3 text-emerald-600" />
+                        ) : (
+                          <Lock className="w-3 h-3 text-slate-400" />
+                        )}
+                        {f.visibility}
+                      </button>
+
+                      {instance.status === 'ready' && !f.frappeFileUrl && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void runAction(async () => {
+                              await api.syncStorageFileToFrappe(f.id);
+                              await loadStorageFiles();
+                            }, `Synced ${f.filename} into Frappe Bench site storage.`)
+                          }
+                          className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                          title="Copy into Frappe site public/private files directory"
+                        >
+                          <CloudUpload className="w-3 h-3" />
+                          Sync Frappe
+                        </button>
+                      )}
+
+                      {f.publicUrl && (
+                        <button
+                          type="button"
+                          onClick={() => void copyText(f.id, f.publicUrl!)}
+                          className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800"
+                        >
+                          {copiedField === f.id ? (
+                            <Check className="w-3 h-3 text-emerald-600" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                          Copy URL
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => void api.downloadFile(f.downloadUrl, f.filename)}
+                        className="min-w-[34px] min-h-[34px] flex items-center justify-center border border-slate-200 dark:border-slate-700 rounded-md text-slate-500 hover:text-emerald-700"
+                        aria-label="Download file"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void runAction(async () => {
+                            await api.deleteStorageFile(f.id);
+                            await loadStorageFiles();
+                          }, `Deleted ${f.filename}.`)
+                        }
+                        className="min-w-[34px] min-h-[34px] flex items-center justify-center border border-slate-200 dark:border-slate-700 rounded-md text-slate-400 hover:text-red-600"
+                        aria-label="Delete file"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                Frappe Bench Built-in Site Storage ({instance.siteName}/public|private/files)
+              </h4>
+              <span className="text-[11px] font-mono text-slate-500">
+                {frappeSiteFiles.mounted ? `${frappeSiteFiles.files.length} files` : 'Worker-isolated Bench volume'}
+              </span>
+            </div>
+            {frappeSiteFiles.mounted && frappeSiteFiles.files.length > 0 ? (
+              <div className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-lg">
+                {frappeSiteFiles.files.slice(0, 20).map((sf) => (
+                  <div
+                    key={`${sf.visibility}:${sf.name}`}
+                    className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs font-mono"
+                  >
+                    <span className="truncate text-slate-800 dark:text-slate-200">{sf.siteUrl}</span>
+                    <span className="text-slate-500 tabular-nums shrink-0">
+                      {sf.visibility} · {(sf.sizeBytes / 1024).toFixed(1)} KB
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {frappeSiteFiles.mounted
+                  ? 'No files inside Frappe public/private site folders yet. Files synced from Platform Vault or uploaded inside ERPNext Desk appear here.'
+                  : 'Frappe site directories live inside the Bench volume; platform uploads remain available via S3/Platform Vault and sync automatically when mounted.'}
+              </p>
+            )}
           </div>
         </div>
       )}

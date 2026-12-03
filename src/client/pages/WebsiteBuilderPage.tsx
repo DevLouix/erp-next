@@ -11,6 +11,7 @@ import {
   Eye,
   Globe,
   Home,
+  Image as ImageIcon,
   LayoutGrid,
   LayoutTemplate,
   Monitor,
@@ -22,9 +23,11 @@ import {
   Smartphone,
   Tablet,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import type {
   Instance,
+  StorageFolder,
   Website,
   WebsiteBlock,
   WebsiteBlockAlign,
@@ -65,6 +68,7 @@ import {
   WEBSITE_TRAILING_SLASH_MODES,
 } from '../../shared/validation.js';
 import { api, ApiClientError } from '../api.js';
+import { MediaPickerModal } from '../components/MediaPickerModal.js';
 import { StatusText } from '../components/StatusText.js';
 
 interface WebsiteBuilderPageProps {
@@ -286,6 +290,13 @@ export function WebsiteBuilderPage({
   const [domainInput, setDomainInput] = useState('');
   const [aliasInput, setAliasInput] = useState('');
   const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
+  const [mediaPicker, setMediaPicker] = useState<{
+    title: string;
+    folder: StorageFolder;
+    accept?: string;
+    mediaFilter?: 'images' | 'videos' | 'all';
+    onSelect: (url: string) => void;
+  } | null>(null);
   const toolsMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -1453,33 +1464,82 @@ export function WebsiteBuilderPage({
                                   )}
 
                                   {IMAGE_BLOCK_TYPES.has(blk.type) && (
-                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                                      <input
-                                        type="url"
-                                        value={blk.imageUrl}
-                                        onChange={(e) => updateBlock(blk.id, { imageUrl: e.target.value })}
-                                        placeholder="Image URL (https://... optional)"
-                                        className="w-full min-h-[38px] px-2.5 py-1 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
-                                      />
-                                      <input
-                                        type="text"
-                                        value={blk.imageAlt}
-                                        onChange={(e) => updateBlock(blk.id, { imageAlt: e.target.value })}
-                                        placeholder="Image Alt / Visual Caption"
-                                        className="w-full min-h-[38px] px-2.5 py-1 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
-                                      />
+                                    <div className="space-y-1.5">
+                                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                        <div className="flex items-center gap-1.5">
+                                          <input
+                                            type="text"
+                                            inputMode="url"
+                                            value={blk.imageUrl}
+                                            onChange={(e) => updateBlock(blk.id, { imageUrl: e.target.value })}
+                                            placeholder="/media/... or https://..."
+                                            className="flex-1 min-w-0 min-h-[38px] px-2.5 py-1 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
+                                          />
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setMediaPicker({
+                                                title: `Select visual for ${blockLabel}`,
+                                                folder: 'media',
+                                                accept: 'image/*,.svg',
+                                                mediaFilter: 'images',
+                                                onSelect: (url) => updateBlock(blk.id, { imageUrl: url }),
+                                              })
+                                            }
+                                            className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-md hover:bg-emerald-100 dark:hover:bg-emerald-900/50 whitespace-nowrap shrink-0"
+                                            title="Upload or browse media library"
+                                          >
+                                            <Upload className="w-3 h-3" />
+                                            Upload
+                                          </button>
+                                        </div>
+                                        <input
+                                          type="text"
+                                          value={blk.imageAlt}
+                                          onChange={(e) => updateBlock(blk.id, { imageAlt: e.target.value })}
+                                          placeholder="Image Alt / Visual Caption"
+                                          className="w-full min-h-[38px] px-2.5 py-1 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
+                                        />
+                                      </div>
+                                      {blk.imageUrl && (
+                                        <div className="flex items-center gap-2 text-[11px] text-slate-500">
+                                          <img
+                                            src={blk.imageUrl}
+                                            alt=""
+                                            className="w-8 h-6 rounded object-cover border border-slate-200 dark:border-slate-700"
+                                          />
+                                          <span className="font-mono truncate">{blk.imageUrl}</span>
+                                        </div>
+                                      )}
                                     </div>
                                   )}
 
                                   {blk.type === 'video-embed' && (
-                                    <div>
+                                    <div className="flex items-center gap-1.5">
                                       <input
-                                        type="url"
+                                        type="text"
+                                        inputMode="url"
                                         value={blk.embedUrl ?? ''}
                                         onChange={(e) => updateBlock(blk.id, { embedUrl: e.target.value })}
-                                        placeholder="YouTube, Vimeo, or HTTPS .mp4 URL"
-                                        className="w-full min-h-[38px] px-2.5 py-1 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
+                                        placeholder="YouTube, Vimeo, HTTPS MP4, or /media/... video"
+                                        className="flex-1 min-w-0 min-h-[38px] px-2.5 py-1 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
                                       />
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setMediaPicker({
+                                            title: 'Upload or pick MP4/WebM Video',
+                                            folder: 'media',
+                                            accept: 'video/mp4,video/webm,.mp4,.webm',
+                                            mediaFilter: 'videos',
+                                            onSelect: (url) => updateBlock(blk.id, { embedUrl: url }),
+                                          })
+                                        }
+                                        className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-md hover:bg-emerald-100 dark:hover:bg-emerald-900/50 whitespace-nowrap shrink-0"
+                                      >
+                                        <Upload className="w-3 h-3" />
+                                        Upload MP4
+                                      </button>
                                     </div>
                                   )}
 
@@ -1570,15 +1630,35 @@ export function WebsiteBuilderPage({
                                             />
                                           </div>
                                           {ITEM_MEDIA_TYPES.has(blk.type) && (
-                                            <input
-                                              type="url"
-                                              value={item.imageUrl ?? ''}
-                                              onChange={(e) =>
-                                                updateBlockItem(blk.id, itemIdx, { imageUrl: e.target.value })
-                                              }
-                                              placeholder="Item photo URL (https://... optional)"
-                                              className="w-full min-h-[34px] px-2 py-1 text-[11px] font-mono bg-transparent border border-slate-200 dark:border-slate-700 rounded"
-                                            />
+                                            <div className="flex items-center gap-1.5">
+                                              <input
+                                                type="text"
+                                                inputMode="url"
+                                                value={item.imageUrl ?? ''}
+                                                onChange={(e) =>
+                                                  updateBlockItem(blk.id, itemIdx, { imageUrl: e.target.value })
+                                                }
+                                                placeholder="/media/... or https://..."
+                                                className="flex-1 min-w-0 min-h-[34px] px-2 py-1 text-[11px] font-mono bg-transparent border border-slate-200 dark:border-slate-700 rounded"
+                                              />
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  setMediaPicker({
+                                                    title: `Media for "${item.title || 'Block item'}"`,
+                                                    folder: 'media',
+                                                    accept: 'image/*,.svg',
+                                                    mediaFilter: 'images',
+                                                    onSelect: (url) =>
+                                                      updateBlockItem(blk.id, itemIdx, { imageUrl: url }),
+                                                  })
+                                                }
+                                                className="min-h-[34px] inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 rounded hover:bg-emerald-50 dark:hover:bg-emerald-950/30 whitespace-nowrap shrink-0"
+                                              >
+                                                <ImageIcon className="w-3 h-3" />
+                                                Media
+                                              </button>
+                                            </div>
                                           )}
                                           {ITEM_ACTION_TYPES.has(blk.type) && (
                                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
@@ -1802,45 +1882,104 @@ export function WebsiteBuilderPage({
                         </div>
                         <div>
                           <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                            HTTPS Logo URL
+                            Brand Logo
                           </label>
-                          <input
-                            type="url"
-                            value={logoUrl}
-                            onChange={(e) => setLogoUrl(e.target.value)}
-                            placeholder="https://..."
-                            className="w-full min-h-[42px] px-2.5 py-2 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
-                          />
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              inputMode="url"
+                              value={logoUrl}
+                              onChange={(e) => setLogoUrl(e.target.value)}
+                              placeholder="/media/... or https://..."
+                              className="flex-1 min-w-0 min-h-[42px] px-2.5 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setMediaPicker({
+                                  title: 'Select or Upload Brand Logo',
+                                  folder: 'brand',
+                                  accept: 'image/*,.svg,.ico',
+                                  mediaFilter: 'images',
+                                  onSelect: (url) => setLogoUrl(url),
+                                })
+                              }
+                              className="min-h-[42px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-lg hover:bg-emerald-100 dark:hover:bg-emerald-900/50 whitespace-nowrap shrink-0"
+                            >
+                              <Upload className="w-3.5 h-3.5" />
+                              Upload
+                            </button>
+                          </div>
                         </div>
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
                           <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                            Favicon URL
+                            Favicon
                           </label>
-                          <input
-                            type="url"
-                            value={siteSettings.faviconUrl}
-                            onChange={(e) =>
-                              setSiteSettings((s) => ({ ...s, faviconUrl: e.target.value }))
-                            }
-                            placeholder="https://.../favicon.ico"
-                            className="w-full min-h-[42px] px-2.5 py-2 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
-                          />
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              inputMode="url"
+                              value={siteSettings.faviconUrl}
+                              onChange={(e) =>
+                                setSiteSettings((s) => ({ ...s, faviconUrl: e.target.value }))
+                              }
+                              placeholder="/media/.../favicon.ico"
+                              className="flex-1 min-w-0 min-h-[42px] px-2.5 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setMediaPicker({
+                                  title: 'Select or Upload Favicon',
+                                  folder: 'brand',
+                                  accept: 'image/x-icon,image/png,image/svg+xml,.ico,.png,.svg',
+                                  mediaFilter: 'images',
+                                  onSelect: (url) =>
+                                    setSiteSettings((s) => ({ ...s, faviconUrl: url })),
+                                })
+                              }
+                              className="min-h-[42px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+                            >
+                              <Upload className="w-3.5 h-3.5" />
+                              Upload
+                            </button>
+                          </div>
                         </div>
                         <div>
                           <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
                             Social Share OG Image
                           </label>
-                          <input
-                            type="url"
-                            value={siteSettings.ogImageUrl}
-                            onChange={(e) =>
-                              setSiteSettings((s) => ({ ...s, ogImageUrl: e.target.value }))
-                            }
-                            placeholder="https://.../og-cover.png"
-                            className="w-full min-h-[42px] px-2.5 py-2 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
-                          />
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              inputMode="url"
+                              value={siteSettings.ogImageUrl}
+                              onChange={(e) =>
+                                setSiteSettings((s) => ({ ...s, ogImageUrl: e.target.value }))
+                              }
+                              placeholder="/media/.../og-cover.png"
+                              className="flex-1 min-w-0 min-h-[42px] px-2.5 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setMediaPicker({
+                                  title: 'Select or Upload Social OG Image',
+                                  folder: 'media',
+                                  accept: 'image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp',
+                                  mediaFilter: 'images',
+                                  onSelect: (url) =>
+                                    setSiteSettings((s) => ({ ...s, ogImageUrl: url })),
+                                })
+                              }
+                              className="min-h-[42px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+                            >
+                              <Upload className="w-3.5 h-3.5" />
+                              Upload
+                            </button>
+                          </div>
                         </div>
                       </div>
                     </div>
@@ -2784,6 +2923,23 @@ export function WebsiteBuilderPage({
             Provision an ERPNext workspace first; once it reaches ready status you can attach a public website here.
           </p>
         </div>
+      )}
+
+      {currentInstance && mediaPicker && (
+        <MediaPickerModal
+          open={Boolean(mediaPicker)}
+          title={mediaPicker.title}
+          instanceId={currentInstance.id}
+          websiteId={website?.id}
+          defaultFolder={mediaPicker.folder}
+          accept={mediaPicker.accept}
+          mediaFilter={mediaPicker.mediaFilter}
+          onClose={() => setMediaPicker(null)}
+          onSelect={(url) => {
+            mediaPicker.onSelect(url);
+            setNotice('Asset selected. Save Pages or Site Settings to persist changes.');
+          }}
+        />
       )}
     </div>
   );

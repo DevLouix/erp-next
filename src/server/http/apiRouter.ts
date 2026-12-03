@@ -14,14 +14,18 @@ import {
   installAppSchema,
   restoreBackupSchema,
   rotateCredentialsSchema,
+  STORAGE_FOLDERS,
+  STORAGE_SCOPES,
+  STORAGE_VISIBILITIES,
   updateInstanceSchema,
   updateScalingSchema,
+  updateStorageFileSchema,
   WEBSITE_TEMPLATES,
 } from '../../shared/validation.js';
 import type { LocalPasscodeAuth } from '../auth/localAdminAuth.js';
 import { isAllowedMutationOrigin } from '../auth/truemoiAuth.js';
 import { decryptCredential } from '../core/crypto.js';
-import { AppError, ForbiddenError, NotFoundError, UnauthorizedError } from '../core/errors.js';
+import { AppError, ForbiddenError, NotFoundError, UnauthorizedError, ValidationError } from '../core/errors.js';
 import type { DomainEventBus } from '../core/eventBus.js';
 import { collectModuleMetadata } from '../core/moduleRegistry.js';
 import type { ProvisioningWorker } from '../provisioning/worker.js';
@@ -29,6 +33,10 @@ import type { UnitOfWork } from '../repositories/interfaces.js';
 import type { AdminService } from '../services/adminService.js';
 import type { BackupService } from '../services/backupService.js';
 import type { InstanceService } from '../services/instanceService.js';
+import {
+  isInlinePreviewableExtension,
+  type StorageService,
+} from '../services/storageService.js';
 import type { WebhookService } from '../services/webhookService.js';
 import type { WebsiteService } from '../services/websiteService.js';
 import { normalizeWebsitePages, resolveHomePageSlug } from '../../shared/templates.js';
@@ -55,6 +63,8 @@ export interface ApiRouterDeps {
   backupService: BackupService;
   adminService: AdminService;
   webhookService: WebhookService;
+  storageService?: StorageService;
+  maxUploadBytes?: number;
   baseDomain: string;
   publicBaseUrl?: string;
   backupRoot?: string;
@@ -94,8 +104,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
   const probeGuard = deps.adminProbeGuard ?? createAdminProbeGuard();
   const requireSignedSession =
     deps.requireSignedSession ?? deps.capabilities?.authMode === 'truemoi-oauth';
-
-  router.use(express.json({ limit: '2mb' }));
+  const maxUploadLimitBytes = deps.maxUploadBytes ?? 20 * 1024 * 1024;
 
   // Edge API headers: block proxy caching, search indexing, MIME sniffing, and iframe embedding
   router.use((_req: Request, res: Response, next: NextFunction) => {
@@ -192,6 +201,63 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
     if (user.disabled) throw new ForbiddenError('This account is disabled');
     return user;
   };
+
+  // Raw binary file upload route mounted BEFORE generic 2MB JSON parser
+  router.post(
+    '/storage/upload',
+    express.raw({ type: () => true, limit: maxUploadLimitBytes + 1024 * 1024 }),
+    wrap(async (req, res) => {
+      if (!deps.storageService) {
+        throw new AppError('Platform storage service is not enabled', 503, 'STORAGE_UNAVAILABLE');
+      }
+      const actor = await resolveActor(req);
+      if (!Buffer.isBuffer(req.body)) {
+        throw new ValidationError('Upload request must send binary file bytes in the request body');
+      }
+
+      const rawHeaderName = req.get('x-file-name');
+      const queryName = typeof req.query.filename === 'string' ? req.query.filename : '';
+      let originalName = queryName || 'upload.bin';
+      if (rawHeaderName) {
+        try {
+          originalName = decodeURIComponent(rawHeaderName);
+        } catch {
+          originalName = rawHeaderName;
+        }
+      }
+
+      const scopeRaw = String(req.get('x-storage-scope') || req.query.scope || 'workspace');
+      const scope = z.enum(STORAGE_SCOPES).parse(scopeRaw);
+      const visibilityRaw = req.get('x-storage-visibility') || (typeof req.query.visibility === 'string' ? req.query.visibility : undefined);
+      const visibility = visibilityRaw ? z.enum(STORAGE_VISIBILITIES).parse(visibilityRaw) : undefined;
+      const folderRaw = req.get('x-storage-folder') || (typeof req.query.folder === 'string' ? req.query.folder : undefined);
+      const folder = folderRaw ? z.enum(STORAGE_FOLDERS).parse(folderRaw) : undefined;
+      const instanceId =
+        req.get('x-instance-id') ||
+        (typeof req.query.instanceId === 'string' ? req.query.instanceId : undefined) ||
+        null;
+      const websiteId =
+        req.get('x-website-id') ||
+        (typeof req.query.websiteId === 'string' ? req.query.websiteId : undefined) ||
+        null;
+      const syncToFrappe =
+        req.get('x-sync-frappe') === 'true' || req.query.syncToFrappe === 'true';
+
+      const file = await deps.storageService.uploadFile(actor, {
+        originalName,
+        buffer: req.body,
+        scope,
+        instanceId,
+        websiteId,
+        visibility,
+        folder,
+        syncToFrappe,
+      });
+      res.status(201).json({ file });
+    }),
+  );
+
+  router.use(express.json({ limit: '2mb' }));
 
   router.get(
     '/health',
@@ -720,6 +786,152 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
           2,
         ),
       );
+    }),
+  );
+
+  // ── Enterprise Storage & Media Vault ───────────────────────────────────────
+  router.get(
+    '/storage/summary',
+    wrap(async (req, res) => {
+      if (!deps.storageService) {
+        throw new AppError('Platform storage service is not enabled', 503, 'STORAGE_UNAVAILABLE');
+      }
+      const actor = await resolveActor(req);
+      const summary = await deps.storageService.getSummary(actor);
+      res.json({ summary });
+    }),
+  );
+
+  router.get(
+    '/storage/files',
+    wrap(async (req, res) => {
+      if (!deps.storageService) {
+        throw new AppError('Platform storage service is not enabled', 503, 'STORAGE_UNAVAILABLE');
+      }
+      const actor = await resolveActor(req);
+      const scope =
+        typeof req.query.scope === 'string' && req.query.scope
+          ? z.enum(STORAGE_SCOPES).parse(req.query.scope)
+          : undefined;
+      const folder =
+        typeof req.query.folder === 'string' && req.query.folder
+          ? z.enum(STORAGE_FOLDERS).parse(req.query.folder)
+          : undefined;
+      const visibility =
+        typeof req.query.visibility === 'string' && req.query.visibility
+          ? z.enum(STORAGE_VISIBILITIES).parse(req.query.visibility)
+          : undefined;
+      const instanceId =
+        typeof req.query.instanceId === 'string' && req.query.instanceId
+          ? req.query.instanceId
+          : undefined;
+      const websiteId =
+        typeof req.query.websiteId === 'string' && req.query.websiteId
+          ? req.query.websiteId
+          : undefined;
+
+      const [files, summary] = await Promise.all([
+        deps.storageService.listVisible(actor, {
+          scope,
+          instanceId,
+          websiteId,
+          folder,
+          visibility,
+        }),
+        deps.storageService.getSummary(actor),
+      ]);
+      res.json({ files, summary });
+    }),
+  );
+
+  router.get(
+    '/storage/files/:id',
+    wrap(async (req, res) => {
+      if (!deps.storageService) {
+        throw new AppError('Platform storage service is not enabled', 503, 'STORAGE_UNAVAILABLE');
+      }
+      const actor = await resolveActor(req);
+      const file = await deps.storageService.getFor(actor, req.params.id);
+      res.json({ file });
+    }),
+  );
+
+  router.get(
+    '/storage/files/:id/content',
+    wrap(async (req, res) => {
+      if (!deps.storageService) {
+        throw new AppError('Platform storage service is not enabled', 503, 'STORAGE_UNAVAILABLE');
+      }
+      const actor = await resolveActor(req);
+      const item = await deps.storageService.getFor(actor, req.params.id);
+      const { stream, cleanup } = await deps.storageService.openFileStream(item.id);
+      const safeDownloadName = item.filename.replace(/["\r\n]/g, '_');
+      const allowInline =
+        req.query.inline === '1' && isInlinePreviewableExtension(item.filename);
+
+      res.setHeader('Content-Type', item.mimeType);
+      res.setHeader('Content-Length', String(item.sizeBytes));
+      res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
+      res.setHeader(
+        'Content-Disposition',
+        `${allowInline ? 'inline' : 'attachment'}; filename="${safeDownloadName}"`,
+      );
+      stream.on('end', cleanup);
+      stream.on('error', () => {
+        cleanup();
+        if (!res.headersSent) res.status(500).end();
+      });
+      res.on('close', cleanup);
+      stream.pipe(res);
+    }),
+  );
+
+  router.patch(
+    '/storage/files/:id',
+    wrap(async (req, res) => {
+      if (!deps.storageService) {
+        throw new AppError('Platform storage service is not enabled', 503, 'STORAGE_UNAVAILABLE');
+      }
+      const actor = await resolveActor(req);
+      const patch = updateStorageFileSchema.parse(req.body ?? {});
+      const file = await deps.storageService.updateMetadata(actor, req.params.id, patch);
+      res.json({ file });
+    }),
+  );
+
+  router.delete(
+    '/storage/files/:id',
+    wrap(async (req, res) => {
+      if (!deps.storageService) {
+        throw new AppError('Platform storage service is not enabled', 503, 'STORAGE_UNAVAILABLE');
+      }
+      const actor = await resolveActor(req);
+      await deps.storageService.deleteFile(actor, req.params.id);
+      res.status(204).send();
+    }),
+  );
+
+  router.post(
+    '/storage/files/:id/sync-frappe',
+    wrap(async (req, res) => {
+      if (!deps.storageService) {
+        throw new AppError('Platform storage service is not enabled', 503, 'STORAGE_UNAVAILABLE');
+      }
+      const actor = await resolveActor(req);
+      const file = await deps.storageService.syncToFrappeSite(actor, req.params.id);
+      res.json({ file });
+    }),
+  );
+
+  router.get(
+    '/instances/:id/frappe-files',
+    wrap(async (req, res) => {
+      if (!deps.storageService) {
+        throw new AppError('Platform storage service is not enabled', 503, 'STORAGE_UNAVAILABLE');
+      }
+      const actor = await resolveActor(req);
+      const data = await deps.storageService.listFrappeSiteFiles(actor, req.params.id);
+      res.json(data);
     }),
   );
 

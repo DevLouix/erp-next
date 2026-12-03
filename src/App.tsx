@@ -3,6 +3,7 @@ import {
   Boxes,
   CheckCircle2,
   DatabaseBackup,
+  FolderOpen,
   Globe,
   Lock,
   LogIn,
@@ -28,11 +29,12 @@ import { CreateWorkspaceModal } from './client/components/CreateWorkspaceModal.j
 import { AdminPage } from './client/pages/AdminPage.js';
 import { ArchitecturePage } from './client/pages/ArchitecturePage.js';
 import { BackupsPage } from './client/pages/BackupsPage.js';
+import { StoragePage } from './client/pages/StoragePage.js';
 import { WebsiteBuilderPage } from './client/pages/WebsiteBuilderPage.js';
 import { WorkspaceDetailPage } from './client/pages/WorkspaceDetailPage.js';
 import { WorkspacesPage } from './client/pages/WorkspacesPage.js';
 
-type NavRoute = 'workspaces' | 'websites' | 'backups' | 'architecture' | 'admin';
+type NavRoute = 'workspaces' | 'websites' | 'storage' | 'backups' | 'architecture' | 'admin';
 type AuthState = 'checking' | 'unauthenticated' | 'authenticated';
 
 interface ToastItem {
@@ -122,6 +124,16 @@ function parseUrlLocation(): {
   if (pathname === '/websites') {
     return {
       route: 'websites',
+      instanceId: null,
+      websiteTargetId: null,
+      loginRequested: false,
+      authError,
+      returnTo: null,
+    };
+  }
+  if (pathname === '/storage') {
+    return {
+      route: 'storage',
       instanceId: null,
       websiteTargetId: null,
       loginRequested: false,
@@ -631,6 +643,7 @@ export default function App() {
   const navItems: Array<{ id: NavRoute; label: string; icon: typeof Server }> = [
     { id: 'workspaces', label: 'Workspaces', icon: Server },
     { id: 'websites', label: 'Website Builder', icon: Globe },
+    { id: 'storage', label: 'Files & Storage', icon: FolderOpen },
     { id: 'backups', label: 'Backups & DR', icon: DatabaseBackup },
     { id: 'architecture', label: 'Architecture Hub', icon: Boxes },
     ...(currentUser?.role === 'admin'
@@ -645,11 +658,13 @@ export default function App() {
         : 'Workspaces'
       : route === 'websites'
         ? 'Website Builder'
-        : route === 'backups'
-          ? 'Backups & DR'
-          : route === 'architecture'
-            ? 'Architecture Hub'
-            : 'Admin & RBAC';
+        : route === 'storage'
+          ? 'Files & Storage'
+          : route === 'backups'
+            ? 'Backups & DR'
+            : route === 'architecture'
+              ? 'Architecture Hub'
+              : 'Admin & RBAC';
 
   return (
     <div className="h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex overflow-hidden">
@@ -925,6 +940,14 @@ export default function App() {
               onSelectInstance={(id) => setWebsiteInstanceId(id)}
               onOpenWorkspace={(id) => navigate('workspaces', id)}
               onRefresh={() => void loadWorkspaceData()}
+            />
+          )}
+
+          {route === 'storage' && currentUser && (
+            <StoragePage
+              currentUser={currentUser}
+              instances={instances}
+              onNavigateBackups={() => navigate('backups', null)}
             />
           )}
 

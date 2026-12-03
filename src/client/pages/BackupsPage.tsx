@@ -7,6 +7,7 @@ import {
   HardDrive,
   Plus,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import type {
   BackupSnapshotMeta,
@@ -373,6 +374,10 @@ export function BackupsPage({ currentUser }: BackupsPageProps) {
                 </label>
               )}
 
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                These S3 settings also power the platform&apos;s File &amp; Media Storage Vault so tenant uploads and website assets persist off-host.
+              </p>
+
               <button
                 type="submit"
                 className="w-full sm:w-auto min-h-[44px] px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors"
@@ -467,17 +472,40 @@ export function BackupsPage({ currentUser }: BackupsPageProps) {
 
             {/* Snapshot Merge / Dry-Run Import */}
             <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
-              <div className="flex items-center gap-2">
-                <Archive className="w-3.5 h-3.5 text-slate-500" />
-                <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Import / Merge Snapshot JSON
-                </span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Archive className="w-3.5 h-3.5 text-slate-500" />
+                  <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Import / Merge Snapshot JSON
+                  </span>
+                </div>
+                <label className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer">
+                  <Upload className="w-3.5 h-3.5" />
+                  Load .json file
+                  <input
+                    type="file"
+                    accept=".json,application/json"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      void file
+                        .text()
+                        .then((txt) => {
+                          setImportJson(txt);
+                          setNotice(`Loaded snapshot file "${file.name}".`);
+                        })
+                        .catch(() => setError('Unable to read selected JSON file.'));
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
               </div>
               <textarea
                 rows={3}
                 value={importJson}
                 onChange={(e) => setImportJson(e.target.value)}
-                placeholder='Paste exported JSON snapshot {"app": "erp-next-platform", ...}'
+                placeholder='Paste exported JSON snapshot {"app": "erp-next-platform", ...} or load a .json file above'
                 className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
               />
               <div className="flex flex-col sm:flex-row gap-2">

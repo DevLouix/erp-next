@@ -222,9 +222,19 @@ function isSafeLinkHref(value: string): boolean {
   return /^(https?:|mailto:|tel:)/i.test(v);
 }
 
-function isSafeHttpsOrEmpty(value: string): boolean {
+export function isSafeMediaUrlOrEmpty(value: string): boolean {
   const v = value.trim();
-  return v === '' || /^https:\/\/[^\s]+$/i.test(v);
+  if (v === '') return true;
+  if (/^https:\/\/[^\s]+$/i.test(v)) return true;
+  if (
+    (v.startsWith('/media/') || v.startsWith('/files/')) &&
+    !v.startsWith('//') &&
+    !/[\s\\<>'"]/.test(v) &&
+    !v.includes('..')
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export function isSafeCustomCss(value: string): boolean {
@@ -294,13 +304,13 @@ export const websiteSiteSettingsSchema = z.object({
     .string()
     .trim()
     .max(2048)
-    .refine(isSafeHttpsOrEmpty, 'Favicon URL must start with https://')
+    .refine(isSafeMediaUrlOrEmpty, 'Favicon URL must be https:// or a platform /media/ asset')
     .optional(),
   ogImageUrl: z
     .string()
     .trim()
     .max(2048)
-    .refine(isSafeHttpsOrEmpty, 'Social Share Image URL must start with https://')
+    .refine(isSafeMediaUrlOrEmpty, 'Social Share Image URL must be https:// or a platform /media/ asset')
     .optional(),
   searchEngineIndexing: z.boolean().optional(),
   trailingSlashMode: z.enum(WEBSITE_TRAILING_SLASH_MODES).optional(),
@@ -341,7 +351,7 @@ export const websiteSettingsSchema = z.object({
     .string()
     .trim()
     .max(2048)
-    .refine(isSafeHttpsOrEmpty, 'Logo URL must start with https://'),
+    .refine(isSafeMediaUrlOrEmpty, 'Logo URL must be https:// or a platform /media/ asset'),
   siteSettings: websiteSiteSettingsSchema.optional(),
 });
 
@@ -452,7 +462,10 @@ export const websiteBlockSchema = z.object({
   body: z.string().max(4000),
   ctaLabel: z.string().max(80),
   ctaHref: z.string().max(512),
-  imageUrl: z.string().max(2048),
+  imageUrl: z
+    .string()
+    .max(2048)
+    .refine(isSafeMediaUrlOrEmpty, 'Block image URL must be https:// or a platform /media/ asset'),
   imageAlt: z.string().max(240),
   customHtml: z.string().max(20000),
   customCss: z.string().max(10000),
@@ -468,7 +481,11 @@ export const websiteBlockSchema = z.object({
       body: z.string().max(1000),
       meta: z.string().max(160),
       badge: z.string().max(80).optional(),
-      imageUrl: z.string().max(2048).optional(),
+      imageUrl: z
+        .string()
+        .max(2048)
+        .refine(isSafeMediaUrlOrEmpty, 'Item image URL must be https:// or a platform /media/ asset')
+        .optional(),
       href: z.string().max(512).optional(),
       ctaLabel: z.string().max(60).optional(),
       highlighted: z.boolean().optional(),
@@ -525,4 +542,14 @@ export const createWebhookSchema = z.object({
     .url('Enter a valid HTTPS webhook endpoint')
     .refine((v) => /^https:\/\//i.test(v), 'Webhook endpoint must use HTTPS'),
   events: z.array(z.string().min(1)).min(1, 'Select at least one event topic'),
+});
+
+export const STORAGE_SCOPES = ['workspace', 'website', 'platform'] as const;
+export const STORAGE_VISIBILITIES = ['public', 'private'] as const;
+export const STORAGE_FOLDERS = ['media', 'documents', 'brand', 'archives', 'general'] as const;
+
+export const updateStorageFileSchema = z.object({
+  visibility: z.enum(STORAGE_VISIBILITIES).optional(),
+  folder: z.enum(STORAGE_FOLDERS).optional(),
+  filename: z.string().trim().min(1).max(160).optional(),
 });

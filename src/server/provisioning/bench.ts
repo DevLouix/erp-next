@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
 import {
   chmod,
+  chown,
   copyFile,
   lstat,
   mkdir,
@@ -885,5 +886,117 @@ export class BenchClient {
       await rm(temporaryPath, { force: true });
       client.destroy();
     }
+  }
+
+  async writeSiteFile(
+    siteName: string,
+    visibility: 'public' | 'private',
+    rawFilename: string,
+    content: Buffer,
+  ): Promise<{ filename: string; siteUrl: string; sizeBytes: number }> {
+    this.assertSafeSiteName(siteName);
+    const sitePath = join(this.config.benchPath, 'sites', siteName);
+    const siteMeta = await lstat(sitePath);
+    if (!siteMeta.isDirectory() || siteMeta.isSymbolicLink()) {
+      throw new Error(`Frappe site directory does not exist for ${siteName}`);
+    }
+
+    const base = basename(rawFilename)
+      .replace(/[^a-zA-Z0-9._-]/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^\.+/, '')
+      .slice(0, 140);
+    const filename = base || `asset-${randomUUID().slice(0, 8)}`;
+    const subDir = visibility === 'public' ? join('public', 'files') : join('private', 'files');
+    const filesDir = resolve(sitePath, subDir);
+    await mkdir(filesDir, { recursive: true, mode: 0o755 });
+    await chown(filesDir, 1000, 0).catch(() => undefined);
+
+    const targetPath = resolve(filesDir, filename);
+    const rel = relative(filesDir, targetPath);
+    if (!rel || rel.startsWith('..') || isAbsolute(rel) || rel.includes('/') || rel.includes('\\')) {
+      throw new Error('Unsafe Frappe site file destination path');
+    }
+
+    const tempPath = `${targetPath}.${randomUUID()}.tmp`;
+    const fileMode = visibility === 'public' ? 0o644 : 0o640;
+    try {
+      await writeFile(tempPath, content, { mode: fileMode, flag: 'wx' });
+      await rename(tempPath, targetPath);
+      await chown(targetPath, 1000, 0).catch(() => undefined);
+    } finally {
+      await rm(tempPath, { force: true }).catch(() => undefined);
+    }
+
+    const siteUrl = visibility === 'public' ? `/files/${filename}` : `/private/files/${filename}`;
+    // Best-effort register in Frappe File DocType so it appears inside ERPNext Desk File Manager
+    await this.bench([
+      '--site',
+      siteName,
+      'execute',
+      'frappe.client.insert',
+      '--args',
+      JSON.stringify([
+        {
+          doctype: 'File',
+          file_name: filename,
+          file_url: siteUrl,
+          is_private: visibility === 'private' ? 1 : 0,
+        },
+      ]),
+    ]).catch(() => undefined);
+
+    return {
+      filename,
+      siteUrl,
+      sizeBytes: content.byteLength,
+    };
+  }
+
+  async listSiteFiles(
+    siteName: string,
+  ): Promise<
+    Array<{
+      name: string;
+      visibility: 'public' | 'private';
+      sizeBytes: number;
+      updatedAt: string;
+      siteUrl: string;
+    }>
+  > {
+    this.assertSafeSiteName(siteName);
+    const results: Array<{
+      name: string;
+      visibility: 'public' | 'private';
+      sizeBytes: number;
+      updatedAt: string;
+      siteUrl: string;
+    }> = [];
+
+    for (const visibility of ['public', 'private'] as const) {
+      const filesDir = join(this.config.benchPath, 'sites', siteName, visibility, 'files');
+      try {
+        const entries = await readdir(filesDir, { withFileTypes: true });
+        for (const entry of entries) {
+          if (!entry.isFile() || entry.name.startsWith('.')) continue;
+          const fileStat = await lstat(join(filesDir, entry.name)).catch(() => null);
+          if (!fileStat || !fileStat.isFile() || fileStat.isSymbolicLink()) continue;
+          results.push({
+            name: entry.name,
+            visibility,
+            sizeBytes: fileStat.size,
+            updatedAt: new Date(fileStat.mtimeMs).toISOString(),
+            siteUrl:
+              visibility === 'public'
+                ? `/files/${encodeURIComponent(entry.name)}`
+                : `/private/files/${encodeURIComponent(entry.name)}`,
+          });
+        }
+      } catch {
+        // Directory may not exist yet for new sites
+      }
+    }
+
+    return results.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 }

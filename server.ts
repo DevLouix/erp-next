@@ -19,6 +19,7 @@ import { MemoryUnitOfWork } from './src/server/repositories/memoryUnitOfWork.js'
 import { AdminService } from './src/server/services/adminService.js';
 import { BackupService } from './src/server/services/backupService.js';
 import { InstanceService } from './src/server/services/instanceService.js';
+import { isInlinePreviewableExtension, StorageService } from './src/server/services/storageService.js';
 import { WebhookService } from './src/server/services/webhookService.js';
 import { WebsiteService } from './src/server/services/websiteService.js';
 import { createPublicWebsiteRouter } from './src/server/websites/publicRouter.js';
@@ -84,6 +85,22 @@ async function startServer(): Promise<void> {
   const adminService = new AdminService(uow, instanceService, eventBus);
   adminService.registerAuditSubscriber();
 
+  const storageRoot =
+    config.STORAGE_PATH?.trim() ||
+    (config.provisioningMode === 'frappe-bench'
+      ? path.join(config.BENCH_PATH, 'platform-storage')
+      : path.resolve(__dirname, '.storage-vault'));
+  const maxUploadBytes = Math.min(Math.max(config.STORAGE_MAX_FILE_MB, 1), 100) * 1024 * 1024;
+  const storageService = new StorageService(uow, instanceService, eventBus, {
+    encryptionKey: config.BACKUP_CREDENTIALS_ENCRYPTION_KEY,
+    storageRoot,
+    benchPath: config.BENCH_PATH,
+    maxFileBytes: maxUploadBytes,
+    publicBaseUrl: config.PUBLIC_BASE_URL,
+    storagePublicBaseUrl: config.STORAGE_PUBLIC_BASE_URL,
+    provisioningMode: config.provisioningMode,
+  });
+
   const webhookService = new WebhookService(uow, eventBus);
   webhookService.registerSubscriber();
 
@@ -145,6 +162,8 @@ async function startServer(): Promise<void> {
       backupService,
       adminService,
       webhookService,
+      storageService,
+      maxUploadBytes,
       baseDomain: config.PROVISIONING_BASE_DOMAIN,
       publicBaseUrl: config.PUBLIC_BASE_URL,
       backupRoot: path.join(config.BENCH_PATH, 'archived-backups'),
@@ -157,6 +176,41 @@ async function startServer(): Promise<void> {
       adminProbeGuard,
     }),
   );
+
+  // Public CDN media handler for published/public uploaded website & brand assets
+  app.get(['/media/:id', '/media/:id/:filename'], (req, res) => {
+    void (async () => {
+      const id = String(req.params.id ?? '').trim();
+      const item = await storageService.findById(id);
+      if (!item || item.visibility !== 'public') {
+        res.status(404).type('text/plain').send('Not Found');
+        return;
+      }
+      const { stream, cleanup } = await storageService.openFileStream(item.id);
+      const safeName = item.filename.replace(/["\r\n]/g, '_');
+      const allowInline =
+        req.query.download !== '1' && isInlinePreviewableExtension(item.filename);
+
+      res.setHeader('Content-Type', item.mimeType);
+      res.setHeader('Content-Length', String(item.sizeBytes));
+      res.setHeader('Cache-Control', 'public, max-age=300');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
+      res.setHeader(
+        'Content-Disposition',
+        `${allowInline ? 'inline' : 'attachment'}; filename="${safeName}"`,
+      );
+      stream.on('end', cleanup);
+      stream.on('error', () => {
+        cleanup();
+        if (!res.headersSent) res.status(404).end();
+      });
+      res.on('close', cleanup);
+      stream.pipe(res);
+    })().catch(() => {
+      if (!res.headersSent) res.status(404).type('text/plain').send('Not Found');
+    });
+  });
 
   app.use(
     createPublicWebsiteRouter({
@@ -188,6 +242,7 @@ async function startServer(): Promise<void> {
         '/dashboard/*',
         '/websites',
         '/websites/*',
+        '/storage',
         '/backups',
         '/architecture',
       ],

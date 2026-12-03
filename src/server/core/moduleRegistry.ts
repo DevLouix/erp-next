@@ -115,6 +115,19 @@ export async function collectModuleMetadata(uow: UnitOfWork): Promise<ModuleMeta
       },
     },
     {
+      id: 'storage',
+      name: 'Object & Media Storage Vault',
+      boundary: 'src/server/services/storageService.ts',
+      repository: 'S3 + Confined Volume + Frappe Files',
+      handlers: ['StorageUploadPipeline', 'PublicMediaCDN', 'FrappeSiteFileBridge'],
+      subscribesTo: [],
+      publishes: ['storage.uploaded', 'storage.updated', 'storage.deleted', 'storage.synced_to_frappe'],
+      status: 'healthy',
+      metrics: {
+        driver: 'Hybrid S3 / Disk',
+      },
+    },
+    {
       id: 'governance',
       name: 'Audit & Observability',
       boundary: 'src/server/services/adminService.ts',

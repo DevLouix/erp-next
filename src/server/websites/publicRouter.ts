@@ -503,6 +503,7 @@ export function createPublicWebsiteRouter(deps: PublicWebsiteRouterDeps): Router
       req.path === '/api' ||
       req.path.startsWith('/auth/') ||
       req.path === '/auth' ||
+      req.path.startsWith('/media/') ||
       req.path.startsWith('/assets/') ||
       req.path.startsWith('/sites/') ||
       req.path.startsWith('/@') ||

@@ -13,7 +13,7 @@ import {
   normalizeWebsiteSiteSettings,
   resolveHomePageSlug,
 } from './templates.js';
-import { isSafeCustomCss } from './validation.js';
+import { isSafeCustomCss, isSafeMediaUrlOrEmpty } from './validation.js';
 
 export interface RenderWebsiteOptions {
   preview?: boolean;
@@ -258,7 +258,8 @@ function resolveSiteHref(rawHref: string, basePath: string, homeSlug = 'home'): 
 
 function isSafeHttpsUrl(raw?: string): string {
   const trimmed = (raw ?? '').trim();
-  return /^https:\/\/[^\s]+$/i.test(trimmed) ? trimmed : '';
+  if (!trimmed) return '';
+  return isSafeMediaUrlOrEmpty(trimmed) ? trimmed : '';
 }
 
 function renderLink(
@@ -342,7 +343,15 @@ function renderItemMedia(imageUrl: string | undefined, alt: string, mode: 'galle
 
 function parseVideoEmbedUrl(rawUrl: string | undefined): { kind: 'iframe' | 'video'; src: string } | null {
   const raw = (rawUrl ?? '').trim();
-  if (!raw || !/^https:\/\//i.test(raw)) return null;
+  if (!raw) return null;
+  if (
+    (raw.startsWith('/media/') || raw.startsWith('/files/')) &&
+    isSafeMediaUrlOrEmpty(raw) &&
+    /\.(mp4|webm)$/i.test(raw)
+  ) {
+    return { kind: 'video', src: raw };
+  }
+  if (!/^https:\/\//i.test(raw)) return null;
   let parsed: URL;
   try {
     parsed = new URL(raw);
@@ -946,11 +955,18 @@ export function renderSharedWebsitePage(
     })
     .join('');
 
-  const faviconTag = isSafeHttpsUrl(settings.faviconUrl)
-    ? `\n  <link rel="icon" href="${escapeHtml(settings.faviconUrl)}">`
+  const safeFavicon = isSafeHttpsUrl(settings.faviconUrl);
+  const faviconTag = safeFavicon
+    ? `\n  <link rel="icon" href="${escapeHtml(safeFavicon)}">`
     : '';
-  const ogImageTag = isSafeHttpsUrl(settings.ogImageUrl)
-    ? `\n  <meta property="og:image" content="${escapeHtml(settings.ogImageUrl)}">`
+  const safeOgImage = isSafeHttpsUrl(settings.ogImageUrl);
+  const resolvedOgImage = safeOgImage
+    ? safeOgImage.startsWith('/')
+      ? `https://${hostname}${safeOgImage}`
+      : safeOgImage
+    : '';
+  const ogImageTag = resolvedOgImage
+    ? `\n  <meta property="og:image" content="${escapeHtml(resolvedOgImage)}">`
     : '';
   const analyticsTags = renderAnalyticsHead(settings);
 

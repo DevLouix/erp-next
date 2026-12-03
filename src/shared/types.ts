@@ -444,12 +444,65 @@ export type DomainEventType =
   | 'snapshot.imported'
   | 'webhook.created'
   | 'webhook.dispatched'
+  | 'storage.uploaded'
+  | 'storage.updated'
+  | 'storage.deleted'
+  | 'storage.synced_to_frappe'
   | 'user.role_changed'
   | 'user.disabled_changed'
   | 'job.claimed'
   | 'job.completed'
   | 'job.retried'
   | 'job.failed';
+
+export type StorageScope = 'workspace' | 'website' | 'platform';
+export type StorageVisibility = 'public' | 'private';
+export type StorageFolder = 'media' | 'documents' | 'brand' | 'archives' | 'general';
+export type StorageBackendKind = 's3' | 'local';
+
+export interface StorageObject {
+  id: string;
+  scope: StorageScope;
+  instanceId: string | null;
+  websiteId: string | null;
+  ownerUserId: string;
+  folder: StorageFolder;
+  visibility: StorageVisibility;
+  filename: string;
+  originalName: string;
+  mimeType: string;
+  sizeBytes: number;
+  sha256: string;
+  backend: StorageBackendKind;
+  storageKey: string;
+  publicUrl: string | null;
+  downloadUrl: string;
+  frappeFileUrl: string | null;
+  frappeSyncedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StorageSummary {
+  backend: StorageBackendKind;
+  s3Configured: boolean;
+  s3Bucket: string | null;
+  s3Endpoint: string | null;
+  localRootConfigured: boolean;
+  maxFileBytes: number;
+  totalObjects: number;
+  totalBytes: number;
+  publicObjects: number;
+  frappeSyncedObjects: number;
+}
+
+export interface FrappeSiteFileEntry {
+  name: string;
+  visibility: 'public' | 'private';
+  sizeBytes: number;
+  updatedAt: string;
+  siteUrl: string;
+}
 
 export interface WebhookSubscription {
   id: string;

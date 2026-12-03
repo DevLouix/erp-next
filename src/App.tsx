@@ -17,7 +17,13 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { AuthMode, DomainEvent, Instance, User, Website } from './shared/types.js';
-import { api, ApiClientError, setActiveOperatorUserId, setUnauthorizedHandler } from './client/api.js';
+import {
+  api,
+  ApiClientError,
+  setActiveOperatorUserId,
+  setSessionBearerToken,
+  setUnauthorizedHandler,
+} from './client/api.js';
 import { CreateWorkspaceModal } from './client/components/CreateWorkspaceModal.js';
 import { AdminPage } from './client/pages/AdminPage.js';
 import { ArchitecturePage } from './client/pages/ArchitecturePage.js';
@@ -180,6 +186,11 @@ export default function App() {
 
   const [authState, setAuthState] = useState<AuthState>('checking');
   const [authMode, setAuthMode] = useState<AuthMode>('operator-session');
+  const [passcodeRequired, setPasscodeRequired] = useState(false);
+  const [adminClaimed, setAdminClaimed] = useState(true);
+  const [passcodeInput, setPasscodeInput] = useState('');
+  const [passcodeConfirm, setPasscodeConfirm] = useState('');
+  const [passcodeBusy, setPasscodeBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(initialLoc.authError);
   const [pendingReturnTo] = useState<string | null>(initialLoc.returnTo);
   const [signedOutManually, setSignedOutManually] = useState<boolean>(initialLoc.loginRequested);
@@ -293,7 +304,9 @@ export default function App() {
         if (!active) return;
         setAuthMode(status.authMode);
         setBaseDomain(status.baseDomain);
-        if (!status.authenticated || (status.authMode === 'operator-session' && signedOutManually)) {
+        setPasscodeRequired(Boolean(status.passcodeRequired));
+        setAdminClaimed(status.adminClaimed ?? true);
+        if (!status.authenticated || (status.authMode === 'operator-session' && !status.passcodeRequired && signedOutManually)) {
           setAuthState('unauthenticated');
           setCurrentUser(null);
           setLoading(false);
@@ -373,7 +386,15 @@ export default function App() {
         window.location.href = '/auth/logout';
         return;
       }
+    } else if (passcodeRequired) {
+      await api.logoutPasscode().catch(() => undefined);
+      setCurrentUser(null);
+      setAuthState('unauthenticated');
+      if (typeof window !== 'undefined') {
+        window.history.pushState(null, '', '/login');
+      }
     } else {
+      setSessionBearerToken(null);
       setSignedOutManually(true);
       setCurrentUser(null);
       setAuthState('unauthenticated');
@@ -442,12 +463,22 @@ export default function App() {
 
           <div className="space-y-2">
             <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
-              {authMode === 'truemoi-oauth' ? 'Sign in required' : 'Operator Session Sign-In'}
+              {authMode === 'truemoi-oauth'
+                ? 'Sign in required'
+                : passcodeRequired
+                  ? adminClaimed
+                    ? 'Administrator Sign-In'
+                    : 'Claim Administrator Access'
+                  : 'Operator Session Sign-In'}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
               {authMode === 'truemoi-oauth'
                 ? 'Access to tenant ERP workspaces, Credential Vault, Frappe Bench backups, and cluster administration is protected by Truemoi SSO.'
-                : 'Select an RBAC operator profile to re-enter the sandbox control plane session.'}
+                : passcodeRequired
+                  ? adminClaimed
+                    ? 'Enter your platform administrator passcode to unlock control plane administration.'
+                    : 'Set an initial administrator passphrase (12+ characters) or configure PLATFORM_ADMIN_PASSCODE in server secrets.'
+                  : 'Select an RBAC operator profile to re-enter the sandbox control plane session.'}
             </p>
           </div>
 
@@ -465,6 +496,91 @@ export default function App() {
               <LogIn className="w-4 h-4" />
               Sign in with Truemoi SSO
             </a>
+          ) : passcodeRequired ? (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                setAuthError(null);
+                setPasscodeBusy(true);
+                void (async () => {
+                  try {
+                    if (adminClaimed) {
+                      await api.loginWithPasscode(passcodeInput);
+                    } else {
+                      await api.claimAdminPasscode(passcodeInput, passcodeConfirm);
+                      setAdminClaimed(true);
+                    }
+                    setPasscodeInput('');
+                    setPasscodeConfirm('');
+                    setLoading(true);
+                    if (typeof window !== 'undefined' && window.location.pathname === '/login') {
+                      window.history.pushState(null, '', currentReturnTo || '/');
+                    }
+                    await loadWorkspaceData();
+                  } catch (err) {
+                    setAuthError(err instanceof Error ? err.message : 'Authentication failed');
+                  } finally {
+                    setPasscodeBusy(false);
+                  }
+                })();
+              }}
+              className="space-y-3"
+            >
+              <div>
+                <label
+                  htmlFor="admin-passcode-input"
+                  className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1"
+                >
+                  {adminClaimed ? 'Administrator Passcode' : 'New Administrator Passphrase'}
+                </label>
+                <input
+                  id="admin-passcode-input"
+                  type="password"
+                  required
+                  minLength={adminClaimed ? 1 : 12}
+                  value={passcodeInput}
+                  onChange={(e) => setPasscodeInput(e.target.value)}
+                  placeholder={adminClaimed ? 'Enter passcode' : 'Minimum 12 characters'}
+                  autoComplete={adminClaimed ? 'current-password' : 'new-password'}
+                  className="w-full min-h-[44px] px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100"
+                />
+              </div>
+
+              {!adminClaimed && (
+                <div>
+                  <label
+                    htmlFor="admin-passcode-confirm"
+                    className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1"
+                  >
+                    Confirm Passphrase
+                  </label>
+                  <input
+                    id="admin-passcode-confirm"
+                    type="password"
+                    required
+                    minLength={12}
+                    value={passcodeConfirm}
+                    onChange={(e) => setPasscodeConfirm(e.target.value)}
+                    placeholder="Re-enter passphrase"
+                    autoComplete="new-password"
+                    className="w-full min-h-[44px] px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={passcodeBusy}
+                className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 rounded-xl transition-colors"
+              >
+                <LogIn className="w-4 h-4" />
+                {passcodeBusy
+                  ? 'Verifying…'
+                  : adminClaimed
+                    ? 'Sign in to Control Plane'
+                    : 'Claim Administrator Access'}
+              </button>
+            </form>
           ) : (
             <div className="space-y-3">
               <div>

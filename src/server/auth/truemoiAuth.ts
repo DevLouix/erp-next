@@ -4,6 +4,7 @@ import type { Request, Response, Router } from 'express';
 import { Router as createRouter } from 'express';
 import type { User, UserRole } from '../../shared/types.js';
 import type { RuntimeConfig } from '../config/runtimeConfig.js';
+import { createRateLimiter } from '../http/rateLimit.js';
 import type { UnitOfWork } from '../repositories/interfaces.js';
 
 const LOGIN_RETURN_COOKIE = 'erpnext_login_return_to';
@@ -95,9 +96,11 @@ export function resolveRequestBaseUrl(req: Request, configuredPublicBaseUrl?: st
 
 export function isAllowedMutationOrigin(req: Request, configuredPublicBaseUrl?: string): boolean {
   const originHeader = req.headers.origin;
-  if (!originHeader) return true;
+  const refererHeader = req.headers.referer;
+  const candidate = originHeader || refererHeader;
+  if (!candidate) return true;
   try {
-    const requestOrigin = new URL(originHeader).origin;
+    const requestOrigin = new URL(candidate).origin;
     if (configuredPublicBaseUrl) {
       return requestOrigin === new URL(configuredPublicBaseUrl).origin;
     }
@@ -113,6 +116,20 @@ export function createTruemoiAuthRouter(config: RuntimeConfig, uow: UnitOfWork):
   resolveSessionUser: (req: Request) => Promise<User | null>;
 } {
   const router = createRouter();
+  router.use((_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store, private');
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    next();
+  });
+  router.use(
+    createRateLimiter({
+      name: 'auth-endpoints',
+      windowMs: 15 * 60_000,
+      max: 40,
+      message: 'Too many authentication attempts. Please wait a few minutes and try again.',
+    }),
+  );
   const cookieSecret =
     config.SESSION_COOKIE_SECRET && config.SESSION_COOKIE_SECRET.length >= 16
       ? config.SESSION_COOKIE_SECRET

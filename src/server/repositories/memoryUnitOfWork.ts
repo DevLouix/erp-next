@@ -79,16 +79,13 @@ export class MemoryUnitOfWork implements UnitOfWork {
       automaticEnabled: true,
       intervalHours: 24,
       nextRunAt: new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
-      s3Endpoint: 'https://s3.eu-central-1.amazonaws.com',
-      s3Bucket: 'erpnext-platform-archives',
-      s3Region: 'eu-central-1',
-      s3CredentialsConfigured: true,
+      s3Endpoint: null,
+      s3Bucket: null,
+      s3Region: null,
+      s3CredentialsConfigured: false,
       updatedAt: new Date().toISOString(),
     };
-    this.s3Credentials = {
-      accessKeyCiphertext: encryptCredential('AKIAIOSFODNN7EXAMPLE', this.encryptionKey),
-      secretKeyCiphertext: encryptCredential('wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY', this.encryptionKey),
-    };
+    this.s3Credentials = null;
 
     this.users = this.buildUserRepo();
     this.instances = this.buildInstanceRepo();

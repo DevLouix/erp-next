@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 
 const csv = z
@@ -32,9 +33,7 @@ const runtimeEnvSchema = z.object({
   SERVE_STATIC: boolString(false),
   PUBLIC_BASE_URL: z.string().optional(),
   DATABASE_URL: z.string().optional(),
-  BACKUP_CREDENTIALS_ENCRYPTION_KEY: z
-    .string()
-    .default('erp-next-unified-control-plane-vault-key-2026'),
+  BACKUP_CREDENTIALS_ENCRYPTION_KEY: z.string().optional(),
   PROVISIONING_BASE_DOMAIN: z.string().min(1).default('apps.erp-control.io'),
 
   // Real Frappe Bench worker settings
@@ -66,6 +65,8 @@ const runtimeEnvSchema = z.object({
   SESSION_COOKIE_NAME: z.string().default('erpnext_platform_session'),
   SESSION_TTL_HOURS: intString(24 * 7),
   COOKIE_SECURE: boolString(false),
+  PLATFORM_ADMIN_PASSCODE: z.string().optional(),
+  ALLOW_INSECURE_OPERATOR_SANDBOX: boolString(false),
   TRUEMOI_CLIENT_ID: z.string().optional(),
   TRUEMOI_CLIENT_SECRET: z.string().optional(),
   TRUEMOI_AUTH_DOMAIN: z.string().optional(),
@@ -76,7 +77,8 @@ const runtimeEnvSchema = z.object({
   ADMIN_EMAILS: csv,
 });
 
-export interface RuntimeConfig extends z.infer<typeof runtimeEnvSchema> {
+export interface RuntimeConfig extends Omit<z.infer<typeof runtimeEnvSchema>, 'BACKUP_CREDENTIALS_ENCRYPTION_KEY'> {
+  BACKUP_CREDENTIALS_ENCRYPTION_KEY: string;
   persistenceMode: 'prisma' | 'memory';
   provisioningMode: 'frappe-bench' | 'simulated';
   ingressMode: 'traefik-file' | 'disabled';
@@ -100,14 +102,24 @@ export function loadRuntimeConfig(env: NodeJS.ProcessEnv = process.env): Runtime
       parsed.TRUEMOI_CLIENT_ID !== 'your-truemoi-client-id' &&
       parsed.TRUEMOI_AUTH_DOMAIN,
   );
+  const isProduction = parsed.NODE_ENV === 'production';
+  const configuredEncryptionKey = parsed.BACKUP_CREDENTIALS_ENCRYPTION_KEY?.trim() ?? '';
+  if (isProduction && hasDatabase && !configuredEncryptionKey) {
+    console.warn(
+      '[security] BACKUP_CREDENTIALS_ENCRYPTION_KEY is not configured; using ephemeral key for this process.',
+    );
+  }
+  const encryptionKey =
+    configuredEncryptionKey || randomBytes(32).toString('hex');
 
   return {
     ...parsed,
-    COOKIE_SECURE: env.COOKIE_SECURE !== undefined ? parsed.COOKIE_SECURE : parsed.NODE_ENV === 'production',
+    BACKUP_CREDENTIALS_ENCRYPTION_KEY: encryptionKey,
+    COOKIE_SECURE: env.COOKIE_SECURE !== undefined ? parsed.COOKIE_SECURE : isProduction,
     persistenceMode: hasDatabase ? 'prisma' : 'memory',
     provisioningMode: useRealBench ? 'frappe-bench' : 'simulated',
     ingressMode: parsed.CUSTOM_DOMAIN_INGRESS_MODE,
     authMode: hasOAuth ? 'truemoi-oauth' : 'operator-session',
-    isProduction: parsed.NODE_ENV === 'production',
+    isProduction,
   };
 }

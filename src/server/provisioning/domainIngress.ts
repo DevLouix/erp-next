@@ -98,8 +98,15 @@ export class TraefikFileIngress implements DomainIngress {
     const middleware = `custom-domain-${id}-https`;
     const upstreamUrl = surface === 'erp' ? this.upstreamUrl : this.websiteUpstreamUrl;
     const redirectMiddleware = `${middleware}-canonical`;
-    const routeMiddlewares = surface === 'website-alias' ? [redirectMiddleware] : [];
+    const headersMiddleware = `${router}-sec-headers`;
+    const rateLimitMiddleware = `${router}-ratelimit`;
+    const routeMiddlewares =
+      surface === 'website-alias'
+        ? [redirectMiddleware, headersMiddleware]
+        : [headersMiddleware, rateLimitMiddleware];
     const httpMiddleware = surface === 'website-alias' ? redirectMiddleware : middleware;
+    const rateAvg = surface === 'erp' ? 60 : 120;
+    const rateBurst = surface === 'erp' ? 120 : 240;
     const redirectConfig =
       surface === 'website-alias'
         ? [
@@ -122,9 +129,7 @@ export class TraefikFileIngress implements DomainIngress {
       `    ${router}-https:`,
       `      rule: "Host(\`${domain}\`)"`,
       `      entryPoints: [${this.httpsEntryPoint}]`,
-      ...(routeMiddlewares.length > 0
-        ? [`      middlewares: [${routeMiddlewares.join(', ')}]`]
-        : []),
+      `      middlewares: [${routeMiddlewares.join(', ')}]`,
       `      service: ${service}`,
       '      tls:',
       `        certResolver: ${this.certResolver}`,
@@ -135,6 +140,23 @@ export class TraefikFileIngress implements DomainIngress {
       `      service: ${service}`,
       '  middlewares:',
       ...redirectConfig,
+      `    ${headersMiddleware}:`,
+      '      headers:',
+      '        stsSeconds: 31536000',
+      '        stsIncludeSubdomains: true',
+      '        contentTypeNosniff: true',
+      '        browserXssFilter: true',
+      '        customFrameOptionsValue: "SAMEORIGIN"',
+      '        referrerPolicy: "strict-origin-when-cross-origin"',
+      ...(surface !== 'website-alias'
+        ? [
+            `    ${rateLimitMiddleware}:`,
+            '      rateLimit:',
+            `        average: ${rateAvg}`,
+            `        burst: ${rateBurst}`,
+            '        period: "1m"',
+          ]
+        : []),
       '  services:',
       `    ${service}:`,
       '      loadBalancer:',

@@ -2,7 +2,8 @@ import 'dotenv/config';
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createTruemoiAuthRouter } from './src/server/auth/truemoiAuth.js';
+import { createLocalPasscodeAuth, type LocalPasscodeAuth } from './src/server/auth/localAdminAuth.js';
+import { createTruemoiAuthRouter, safeReturnTo } from './src/server/auth/truemoiAuth.js';
 import { loadRuntimeConfig } from './src/server/config/runtimeConfig.js';
 import { DomainEventBus } from './src/server/core/eventBus.js';
 import {
@@ -11,6 +12,7 @@ import {
   retryWithBackoff,
 } from './src/server/core/resilience.js';
 import { createApiRouter, type RuntimeCapabilities } from './src/server/http/apiRouter.js';
+import { createAdminProbeGuard, getClientIp } from './src/server/http/rateLimit.js';
 import { ProvisioningWorker } from './src/server/provisioning/worker.js';
 import type { UnitOfWork } from './src/server/repositories/interfaces.js';
 import { MemoryUnitOfWork } from './src/server/repositories/memoryUnitOfWork.js';
@@ -101,17 +103,35 @@ async function startServer(): Promise<void> {
   }
 
   const app = express();
+  app.disable('x-powered-by');
   app.set('trust proxy', 1);
+
+  // Baseline HTTP edge security headers
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    next();
+  });
 
   app.get('/health', (_req, res) => {
     res.status(200).json({ status: 'ok', timestamp: new Date().toISOString() });
   });
 
+  const adminProbeGuard = createAdminProbeGuard();
   let resolveSessionUser: ((req: express.Request) => Promise<import('./src/shared/types.js').User | null>) | undefined;
+  let passcodeAuth: LocalPasscodeAuth | undefined;
+  let requireSignedSession = false;
+
   if (config.authMode === 'truemoi-oauth') {
     const auth = createTruemoiAuthRouter(config, uow);
     app.use('/auth', auth.router);
     resolveSessionUser = auth.resolveSessionUser;
+    requireSignedSession = true;
+  } else if (config.isProduction && !config.ALLOW_INSECURE_OPERATOR_SANDBOX) {
+    passcodeAuth = createLocalPasscodeAuth(config, uow);
+    resolveSessionUser = passcodeAuth.resolveSessionUser;
+    requireSignedSession = true;
   }
 
   app.use(
@@ -131,6 +151,10 @@ async function startServer(): Promise<void> {
       encryptionKey: config.BACKUP_CREDENTIALS_ENCRYPTION_KEY,
       capabilities,
       resolveSessionUser,
+      requireSignedSession,
+      isProduction: config.isProduction,
+      passcodeAuth,
+      adminProbeGuard,
     }),
   );
 
@@ -141,6 +165,70 @@ async function startServer(): Promise<void> {
       websiteService,
     }),
   );
+
+  // Prevent search indexing and browser caching on control-plane admin & login pages
+  app.use(['/admin', '/admin/*', '/login'], (req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store, private');
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    if (req.path === '/admin' || req.path.startsWith('/admin/')) {
+      adminProbeGuard.preCheck(req, res, next);
+      return;
+    }
+    next();
+  });
+
+  // Edge HTTP authentication & role gate on control-plane SPA pages
+  if (requireSignedSession && resolveSessionUser) {
+    app.get(
+      [
+        '/',
+        '/admin',
+        '/admin/*',
+        '/instances/*',
+        '/dashboard/*',
+        '/websites',
+        '/websites/*',
+        '/backups',
+        '/architecture',
+      ],
+      (req, res, next) => {
+        void (async () => {
+          const user = await resolveSessionUser!(req).catch(() => null);
+          const isAdminRoute = req.path === '/admin' || req.path.startsWith('/admin/');
+          const ip = getClientIp(req);
+
+          if (!user || user.disabled) {
+            if (isAdminRoute) {
+              adminProbeGuard.recordFailure(ip, req.originalUrl);
+            }
+            if (req.accepts(['html', 'json']) === 'json') {
+              res.status(401).json({
+                error: { code: 'UNAUTHORIZED', message: 'Authentication required' },
+              });
+              return;
+            }
+            const returnTo = safeReturnTo(req.originalUrl) ?? '/';
+            res.redirect(302, `/login?returnTo=${encodeURIComponent(returnTo)}`);
+            return;
+          }
+
+          if (isAdminRoute && user.role !== 'admin') {
+            adminProbeGuard.recordFailure(ip, req.originalUrl);
+            if (req.accepts(['html', 'json']) === 'json') {
+              res.status(403).json({
+                error: { code: 'FORBIDDEN', message: 'Administrator role required' },
+              });
+              return;
+            }
+            res.redirect(302, '/');
+            return;
+          }
+
+          next();
+        })().catch(next);
+      },
+    );
+  }
 
   if (config.isProduction || config.SERVE_STATIC) {
     const distDir = path.resolve(__dirname, 'dist');

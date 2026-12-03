@@ -29,7 +29,6 @@ function sanitizeCustomMarkup(rawHtml: string): string {
       'img',
       'svg',
       'path',
-      'style',
     ]),
     allowedAttributes: {
       ...sanitizeHtml.defaults.allowedAttributes,

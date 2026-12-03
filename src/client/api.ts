@@ -21,6 +21,7 @@ import type {
 } from '../shared/types.js';
 
 let activeOperatorUserId = 'usr_admin_1';
+let sessionBearerToken: string | null = null;
 let unauthorizedHandler: (() => void) | null = null;
 
 export function setActiveOperatorUserId(userId: string): void {
@@ -29,6 +30,10 @@ export function setActiveOperatorUserId(userId: string): void {
 
 export function getActiveOperatorUserId(): string {
   return activeOperatorUserId;
+}
+
+export function setSessionBearerToken(token: string | null): void {
+  sessionBearerToken = token;
 }
 
 export function setUnauthorizedHandler(handler: (() => void) | null): void {
@@ -75,6 +80,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
   const headers = new Headers(init.headers);
   headers.set('x-operator-user-id', activeOperatorUserId);
+  if (sessionBearerToken && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${sessionBearerToken}`);
+  }
   if (init.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
@@ -93,8 +101,11 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   };
 
   if (!res.ok) {
-    if (res.status === 401 && unauthorizedHandler) {
-      unauthorizedHandler();
+    if (res.status === 401) {
+      sessionBearerToken = null;
+      if (unauthorizedHandler) {
+        unauthorizedHandler();
+      }
     }
     if (res.status === 429 || res.status === 503) {
       setRateLimitBackoff(25);
@@ -112,19 +123,54 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 export const api = {
   getAuthStatus: () => request<AuthStatusResponse>('/api/auth/status'),
 
+  claimAdminPasscode: async (password: string, confirmPassword: string) => {
+    const res = await request<{ token: string; user: User }>('/api/auth/claim', {
+      method: 'POST',
+      body: JSON.stringify({ password, confirmPassword }),
+    });
+    sessionBearerToken = res.token;
+    return res;
+  },
+
+  loginWithPasscode: async (password: string) => {
+    const res = await request<{ token: string; user: User }>('/api/auth/passcode', {
+      method: 'POST',
+      body: JSON.stringify({ password }),
+    });
+    sessionBearerToken = res.token;
+    return res;
+  },
+
+  logoutPasscode: async () => {
+    try {
+      await request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' });
+    } finally {
+      sessionBearerToken = null;
+    }
+  },
+
   logout: () =>
     request<{ logoutUrl: string }>('/auth/logout', {
       method: 'POST',
     }),
 
   downloadFile: async (url: string, fallbackFilename = 'download'): Promise<void> => {
+    const downloadHeaders: Record<string, string> = {
+      'x-operator-user-id': activeOperatorUserId,
+    };
+    if (sessionBearerToken) {
+      downloadHeaders.Authorization = `Bearer ${sessionBearerToken}`;
+    }
     const res = await fetch(url, {
       credentials: 'same-origin',
-      headers: { 'x-operator-user-id': activeOperatorUserId },
+      headers: downloadHeaders,
     });
     if (!res.ok) {
-      if (res.status === 401 && unauthorizedHandler) {
-        unauthorizedHandler();
+      if (res.status === 401) {
+        sessionBearerToken = null;
+        if (unauthorizedHandler) {
+          unauthorizedHandler();
+        }
       }
       const errJson = (await res.json().catch(() => ({}))) as {
         error?: { message?: string; code?: string };

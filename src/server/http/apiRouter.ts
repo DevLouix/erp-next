@@ -18,6 +18,7 @@ import {
   updateScalingSchema,
   WEBSITE_TEMPLATES,
 } from '../../shared/validation.js';
+import type { LocalPasscodeAuth } from '../auth/localAdminAuth.js';
 import { isAllowedMutationOrigin } from '../auth/truemoiAuth.js';
 import { decryptCredential } from '../core/crypto.js';
 import { AppError, ForbiddenError, NotFoundError, UnauthorizedError } from '../core/errors.js';
@@ -32,6 +33,11 @@ import type { WebhookService } from '../services/webhookService.js';
 import type { WebsiteService } from '../services/websiteService.js';
 import { normalizeWebsitePages, resolveHomePageSlug } from '../../shared/templates.js';
 import { renderWebsitePage } from '../websites/renderer.js';
+import {
+  type AdminProbeGuard,
+  createAdminProbeGuard,
+  createRateLimiter,
+} from './rateLimit.js';
 
 export interface RuntimeCapabilities {
   persistenceMode: 'prisma' | 'memory';
@@ -55,6 +61,10 @@ export interface ApiRouterDeps {
   encryptionKey?: string;
   capabilities?: RuntimeCapabilities;
   resolveSessionUser?: (req: Request) => Promise<User | null>;
+  requireSignedSession?: boolean;
+  isProduction?: boolean;
+  passcodeAuth?: LocalPasscodeAuth;
+  adminProbeGuard?: AdminProbeGuard;
 }
 
 const roleBody = z.object({ role: z.enum(['user', 'admin']) });
@@ -81,9 +91,69 @@ function wrap(fn: AsyncHandler) {
 
 export function createApiRouter(deps: ApiRouterDeps): Router {
   const router = Router();
+  const probeGuard = deps.adminProbeGuard ?? createAdminProbeGuard();
+  const requireSignedSession =
+    deps.requireSignedSession ?? deps.capabilities?.authMode === 'truemoi-oauth';
+
   router.use(express.json({ limit: '2mb' }));
 
-  // CSRF Origin validation for cookie/browser-initiated mutations (public website inquiries exempt so custom domains can submit)
+  // Edge API headers: block proxy caching, search indexing, MIME sniffing, and iframe embedding
+  router.use((_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('Cache-Control', 'no-store, private');
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    next();
+  });
+
+  // Anti-polling brute-force cooldown on admin, webhook, architecture, and credential endpoints
+  router.use(
+    ['/admin', '/admin/*', '/webhooks', '/webhooks/*', '/architecture', '/instances/*/credentials'],
+    probeGuard.preCheck,
+  );
+
+  // Strict auth rate limiter for passcode/claim attempts
+  const authAttemptLimiter = createRateLimiter({
+    name: 'api-auth-attempts',
+    windowMs: 15 * 60_000,
+    max: 12,
+    message: 'Too many sign-in attempts. Please wait 15 minutes before trying again.',
+  });
+  router.use(['/auth/passcode', '/auth/claim'], authAttemptLimiter);
+
+  // Strict rate limit for sensitive admin, credential, webhook, and backup endpoints
+  router.use(
+    ['/admin', '/admin/*', '/webhooks', '/webhooks/*', '/instances/*/credentials', '/site-backups/*'],
+    createRateLimiter({
+      name: 'api-admin-sensitive',
+      windowMs: 60_000,
+      max: 60,
+      message: 'Rate limit exceeded for sensitive administrative routes.',
+    }),
+  );
+
+  // Anti-spam rate limit for unauthenticated public contact/lead inquiries
+  router.post(
+    '/public/websites/:id/inquiries',
+    createRateLimiter({
+      name: 'api-public-inquiries',
+      windowMs: 10 * 60_000,
+      max: 10,
+      message: 'Too many inquiries submitted. Please wait a few minutes before sending another.',
+    }),
+  );
+
+  // General API rate limit (excludes SSE event stream)
+  router.use(
+    createRateLimiter({
+      name: 'api-general',
+      windowMs: 60_000,
+      max: 240,
+      skip: (req) => req.path === '/events' || req.path === '/health',
+    }),
+  );
+
+  // CSRF Origin/Referer validation for cookie/browser-initiated mutations (public website inquiries exempt so custom domains can submit)
   router.use((req: Request, _res: Response, next: NextFunction) => {
     const isPublicInquiry =
       req.method === 'POST' && /^\/public\/websites\/[^/]+\/inquiries$/.test(req.path);
@@ -103,9 +173,12 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
         if (sessionUser.disabled) throw new ForbiddenError('This account is disabled');
         return sessionUser;
       }
-      if (deps.capabilities?.authMode === 'truemoi-oauth') {
-        throw new UnauthorizedError('Authentication required via Truemoi OAuth');
+      if (requireSignedSession) {
+        throw new UnauthorizedError('Authentication required');
       }
+    }
+    if (requireSignedSession) {
+      throw new UnauthorizedError('Authentication required');
     }
     const requestedId =
       (typeof req.headers['x-operator-user-id'] === 'string' && req.headers['x-operator-user-id']) ||
@@ -122,13 +195,24 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
 
   router.get(
     '/health',
-    wrap(async (_req, res) => {
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req).catch(() => null);
+      if (!actor) {
+        res.json({
+          status: 'ok',
+          timestamp: new Date().toISOString(),
+        });
+        return;
+      }
+
       let workerRunning = false;
       let queueDepth = 0;
       let registeredHandlers: string[] = [];
       try {
         workerRunning = deps.worker.isRunning();
-        registeredHandlers = deps.worker.registry.listRegisteredTypes();
+        if (actor.role === 'admin') {
+          registeredHandlers = deps.worker.registry.listRegisteredTypes();
+        }
         const jobs = await Promise.race([
           deps.uow.jobs.listAll(),
           new Promise<any[]>((_, reject) => setTimeout(() => reject(new Error('timeout')), 2000)),
@@ -140,7 +224,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
       res.json({
         status: 'ok',
         workerRunning,
-        registeredHandlers,
+        ...(actor.role === 'admin' ? { registeredHandlers } : {}),
         queueDepth,
         capabilities: deps.capabilities ?? {
           persistenceMode: 'memory',
@@ -181,6 +265,21 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
         return;
       }
 
+      if (deps.passcodeAuth?.enabled) {
+        const sessionUser = await deps.passcodeAuth.resolveSessionUser(req);
+        const payload: AuthStatusResponse = {
+          authMode,
+          authenticated: Boolean(sessionUser && !sessionUser.disabled),
+          user: sessionUser && !sessionUser.disabled ? sessionUser : null,
+          loginUrl: null,
+          baseDomain: deps.baseDomain,
+          passcodeRequired: true,
+          adminClaimed: deps.passcodeAuth.isAdminClaimed(),
+        };
+        res.json(payload);
+        return;
+      }
+
       const actor = await resolveActor(req).catch(() => null);
       const payload: AuthStatusResponse = {
         authMode,
@@ -188,8 +287,65 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
         user: actor,
         loginUrl: null,
         baseDomain: deps.baseDomain,
+        passcodeRequired: false,
       };
       res.json(payload);
+    }),
+  );
+
+  router.post(
+    '/auth/claim',
+    wrap(async (req, res) => {
+      if (!deps.passcodeAuth?.enabled) {
+        throw new NotFoundError('Passcode setup is not enabled in this environment');
+      }
+      const body = z
+        .object({
+          password: z.string().min(12, 'Use at least 12 characters').max(128),
+          confirmPassword: z.string().min(1),
+        })
+        .refine((v) => v.password === v.confirmPassword, {
+          message: 'Passphrases do not match',
+          path: ['confirmPassword'],
+        })
+        .parse(req.body ?? {});
+
+      try {
+        const { token, user } = await deps.passcodeAuth.claimInitialPasscode(body.password);
+        deps.passcodeAuth.issueSessionCookie(res, token);
+        res.status(201).json({ token, user });
+      } catch (err) {
+        throw new ForbiddenError(err instanceof Error ? err.message : 'Unable to claim admin');
+      }
+    }),
+  );
+
+  router.post(
+    '/auth/passcode',
+    wrap(async (req, res) => {
+      if (!deps.passcodeAuth?.enabled) {
+        throw new NotFoundError('Passcode sign-in is not enabled in this environment');
+      }
+      const body = z
+        .object({
+          password: z.string().min(1, 'Enter the administrator passcode').max(128),
+        })
+        .parse(req.body ?? {});
+
+      const result = await deps.passcodeAuth.loginWithPasscode(body.password);
+      if (!result) {
+        throw new UnauthorizedError('Invalid administrator passcode');
+      }
+      deps.passcodeAuth.issueSessionCookie(res, result.token);
+      res.json({ token: result.token, user: result.user });
+    }),
+  );
+
+  router.post(
+    '/auth/logout',
+    wrap(async (_req, res) => {
+      deps.passcodeAuth?.clearSessionCookie(res);
+      res.json({ ok: true });
     }),
   );
 
@@ -491,7 +647,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
           try {
             const meta = await lstat(artifactPath);
             if (meta.isFile() && !meta.isSymbolicLink()) {
-              const dlName = basename(artifactPath);
+              const dlName = basename(artifactPath).replace(/["\r\n]/g, '_');
               const contentType = dlName.endsWith('.json')
                 ? 'application/json'
                 : dlName.endsWith('.gz')
@@ -530,7 +686,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
               new GetObjectCommand({ Bucket: settings.s3Bucket, Key: part.s3ObjectKey }),
             );
             if (s3Obj.Body instanceof Readable) {
-              const dlName = basename(part.s3ObjectKey);
+              const dlName = basename(part.s3ObjectKey).replace(/["\r\n]/g, '_');
               res.setHeader('Content-Type', s3Obj.ContentType ?? 'application/octet-stream');
               res.setHeader('Content-Disposition', `attachment; filename="${dlName}"`);
               s3Obj.Body.on('end', () => client.destroy());
@@ -546,7 +702,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
       }
 
       // 3) Fallback manifest metadata download when running in simulated preview mode
-      const filename = `${backup.siteName}-${part.kind}-${backup.id}.manifest.json`;
+      const filename = `${backup.siteName}-${part.kind}-${backup.id}.manifest.json`.replace(/["\r\n]/g, '_');
       res.setHeader('Content-Type', 'application/json');
       res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
       res.send(
@@ -1066,7 +1222,11 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
     res.status(500).json({
       error: {
         code: 'INTERNAL_ERROR',
-        message: err instanceof Error ? err.message : 'Internal server error',
+        message: deps.isProduction
+          ? 'Internal server error'
+          : err instanceof Error
+            ? err.message
+            : 'Internal server error',
       },
     });
   });

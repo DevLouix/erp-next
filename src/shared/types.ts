@@ -509,5 +509,7 @@ export interface AuthStatusResponse {
   user: User | null;
   loginUrl: string | null;
   baseDomain: string;
+  passcodeRequired?: boolean;
+  adminClaimed?: boolean;
 }
 

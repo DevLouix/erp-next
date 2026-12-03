@@ -7,6 +7,7 @@ import {
 } from '../../shared/templates.js';
 import type { User, Website, WebsitePage } from '../../shared/types.js';
 import { AppError } from '../core/errors.js';
+import { createRateLimiter } from '../http/rateLimit.js';
 import type { UnitOfWork } from '../repositories/interfaces.js';
 import type { WebsiteService } from '../services/websiteService.js';
 import { renderWebsitePage } from './renderer.js';
@@ -144,8 +145,8 @@ export function matchWebsiteRedirect(
 
   if (!matchedTarget || !matchedRule) return null;
 
-  // Prevent unsafe protocol/scheme-relative open redirects
-  let location = matchedTarget.trim();
+  // Prevent unsafe protocol/scheme-relative open redirects and header splitting
+  let location = matchedTarget.trim().replace(/[\r\n]/g, '');
   if (location.startsWith('//')) return null;
   if (!location.startsWith('/') && !/^https?:\/\//i.test(location)) {
     return null;
@@ -156,7 +157,7 @@ export function matchWebsiteRedirect(
   }
 
   if (matchedRule.preserveQuery && rawQuery) {
-    const cleanQ = rawQuery.startsWith('?') ? rawQuery.slice(1) : rawQuery;
+    const cleanQ = (rawQuery.startsWith('?') ? rawQuery.slice(1) : rawQuery).replace(/[\r\n]/g, '');
     if (cleanQ) {
       location += location.includes('?') ? `&${cleanQ}` : `?${cleanQ}`;
     }
@@ -277,8 +278,6 @@ async function serveWebsitePage(
           isAuthorizedViewer = Boolean(inst && inst.ownerUserId === user.id);
         }
       }
-    } else {
-      isAuthorizedViewer = true;
     }
 
     if (!isAuthorizedViewer) {
@@ -341,6 +340,22 @@ export function createPublicWebsiteRouter(deps: PublicWebsiteRouterDeps): Router
     express.json({ limit: '64kb' }),
     express.urlencoded({ extended: false }),
   ];
+  const inquiryRateLimiter = createRateLimiter({
+    name: 'public-site-inquiry',
+    windowMs: 10 * 60_000,
+    max: 10,
+    message: 'Too many inquiries submitted from this address. Please try again shortly.',
+  });
+  const publicPageRateLimiter = createRateLimiter({
+    name: 'public-site-pages',
+    windowMs: 60_000,
+    max: 240,
+    skip: (req) =>
+      req.path === '/health' ||
+      req.path.startsWith('/api/') ||
+      req.path.startsWith('/auth/') ||
+      req.path.startsWith('/assets/'),
+  });
 
   // 1) SEO & Inquiry endpoints under /sites/:slug
   router.get('/sites/:slug/robots.txt', (req, res, next) => {
@@ -387,7 +402,7 @@ export function createPublicWebsiteRouter(deps: PublicWebsiteRouterDeps): Router
     })().catch(next);
   });
 
-  router.post('/sites/:slug/inquiry', ...bodyParsers, (req, res, next) => {
+  router.post('/sites/:slug/inquiry', inquiryRateLimiter, ...bodyParsers, (req, res, next) => {
     void (async () => {
       const slugOrId = safeDecodeURIComponent(req.params.slug ?? '').trim();
       const allWebsites = await deps.uow.websites.listAll();
@@ -448,12 +463,12 @@ export function createPublicWebsiteRouter(deps: PublicWebsiteRouterDeps): Router
     }
   };
 
-  router.get(['/sites/:slug', '/sites/:slug/*'], (req, res, next) => {
+  router.get(['/sites/:slug', '/sites/:slug/*'], publicPageRateLimiter, (req, res, next) => {
     void handlePathRoute(req, res, next);
   });
 
   // 3) Host-header inquiry POST for custom website domains
-  router.post('/inquiry', ...bodyParsers, (req, res, next) => {
+  router.post('/inquiry', inquiryRateLimiter, ...bodyParsers, (req, res, next) => {
     const reqHost = extractRequestHostname(req);
     if (!reqHost) {
       next();
@@ -477,7 +492,7 @@ export function createPublicWebsiteRouter(deps: PublicWebsiteRouterDeps): Router
   });
 
   // 4) Host-header site serving strictly separating ERP Admin hostnames from Public Website hostnames
-  router.use((req: Request, res: Response, next: NextFunction) => {
+  router.use(publicPageRateLimiter, (req: Request, res: Response, next: NextFunction) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       next();
       return;
@@ -520,10 +535,11 @@ export function createPublicWebsiteRouter(deps: PublicWebsiteRouterDeps): Router
             website.customDomain && isDomainEligible(website.customDomainStatus)
               ? website.customDomain
               : website.hostname;
-          const safePath =
+          const safePath = (
             req.originalUrl.startsWith('/') && !req.originalUrl.startsWith('//')
               ? req.originalUrl
-              : '/';
+              : '/'
+          ).replace(/[\r\n]/g, '');
           res.redirect(301, `https://${canonicalHost}${safePath}`);
           return;
         }

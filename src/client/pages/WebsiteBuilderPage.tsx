@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowLeft,
@@ -8,11 +8,13 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Eye,
   Globe,
   Home,
   LayoutGrid,
   LayoutTemplate,
   Monitor,
+  MoreHorizontal,
   Plus,
   RefreshCw,
   Rocket,
@@ -283,6 +285,32 @@ export function WebsiteBuilderPage({
   const [newBlockType, setNewBlockType] = useState<WebsiteBlockType>('bento-grid');
   const [domainInput, setDomainInput] = useState('');
   const [aliasInput, setAliasInput] = useState('');
+  const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
+  const toolsMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setToolsMenuOpen(false);
+  }, [currentInstanceId]);
+
+  useEffect(() => {
+    if (!toolsMenuOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (toolsMenuRef.current && !toolsMenuRef.current.contains(event.target as Node)) {
+        setToolsMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setToolsMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [toolsMenuOpen]);
 
   useEffect(() => {
     if (website) {
@@ -680,138 +708,233 @@ export function WebsiteBuilderPage({
 
   return (
     <div className="space-y-6">
-      {/* Workspace Selector Header */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5">
-        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2.5 sm:gap-3 min-w-0 w-full lg:w-auto">
-          <label
-            htmlFor="wb-workspace-select"
-            className="text-xs font-medium text-slate-600 dark:text-slate-400"
-          >
-            Workspace
-          </label>
-          <select
-            id="wb-workspace-select"
-            value={currentInstanceId}
-            onChange={(e) => onSelectInstance(e.target.value)}
-            className="w-full sm:w-auto min-h-[44px] sm:min-h-[40px] max-w-full px-3 py-1.5 text-xs font-medium bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
-          >
-            {readyInstances.length === 0 ? (
-              <option value="">No ready workspaces</option>
-            ) : (
-              readyInstances.map((inst) => (
-                <option key={inst.id} value={inst.id}>
-                  {inst.companyName} ({inst.hostname})
-                </option>
-              ))
+      {/* Studio Command Bar */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 sm:px-5 sm:py-3.5">
+        <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3">
+          {/* Left Context Cluster */}
+          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2.5 min-w-0">
+            {currentInstance && onOpenWorkspace && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onOpenWorkspace(currentInstance.id)}
+                  title="Back to workspace details"
+                  className="min-h-[44px] sm:min-h-[38px] inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  Workspace
+                </button>
+                <span
+                  className="hidden sm:inline-block h-5 w-px bg-slate-200 dark:bg-slate-800 shrink-0"
+                  aria-hidden="true"
+                />
+              </>
             )}
-          </select>
 
+            <label
+              htmlFor="wb-workspace-select"
+              className={
+                currentInstance && onOpenWorkspace
+                  ? 'sr-only'
+                  : 'text-xs font-medium text-slate-600 dark:text-slate-400 shrink-0'
+              }
+            >
+              Workspace
+            </label>
+            <select
+              id="wb-workspace-select"
+              value={currentInstanceId}
+              onChange={(e) => onSelectInstance(e.target.value)}
+              title={
+                currentInstance
+                  ? `${currentInstance.companyName} (${currentInstance.hostname})`
+                  : undefined
+              }
+              className="w-full sm:w-[250px] md:w-[290px] xl:w-[245px] 2xl:w-[300px] min-h-[44px] sm:min-h-[38px] px-3 py-1.5 text-xs font-medium bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 truncate focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700"
+            >
+              {readyInstances.length === 0 ? (
+                <option value="">No ready workspaces</option>
+              ) : (
+                readyInstances.map((inst) => (
+                  <option key={inst.id} value={inst.id}>
+                    {inst.companyName} ({inst.hostname})
+                  </option>
+                ))
+              )}
+            </select>
+
+            {website && (
+              <div className="inline-flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0 pl-0.5">
+                <StatusText status={website.status} />
+                <span aria-hidden="true">·</span>
+                <span className="font-mono tabular-nums">v{website.version}</span>
+              </div>
+            )}
+          </div>
+
+          {/* Right Action Cluster */}
           {website && (
-            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-              <StatusText status={website.status} />
-              <span aria-hidden="true">·</span>
-              <span className="font-mono tabular-nums">v{website.version}</span>
+            <div className="grid grid-cols-2 sm:flex sm:flex-nowrap items-center sm:justify-end gap-2 w-full xl:w-auto shrink-0">
+              <a
+                href={publicHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                title="Open Public Site"
+                className="min-h-[44px] sm:min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/80 rounded-lg hover:bg-emerald-50 dark:hover:bg-emerald-950/30 transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700"
+              >
+                Open Site
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+
+              <div ref={toolsMenuRef} className="relative">
+                <button
+                  type="button"
+                  aria-haspopup="menu"
+                  aria-expanded={toolsMenuOpen}
+                  onClick={() => setToolsMenuOpen((open) => !open)}
+                  className="w-full sm:w-auto min-h-[44px] sm:min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700"
+                >
+                  <MoreHorizontal className="w-3.5 h-3.5" />
+                  Tools
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 transition-transform ${toolsMenuOpen ? 'rotate-180' : ''}`}
+                  />
+                </button>
+
+                {toolsMenuOpen && (
+                  <div
+                    role="menu"
+                    aria-label="Website studio tools"
+                    className="absolute right-0 mt-1.5 w-60 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-lg py-1.5 z-30"
+                  >
+                    <a
+                      role="menuitem"
+                      href={`/api/websites/${encodeURIComponent(website.id)}/preview/${encodeURIComponent(activePage?.slug || effectiveHomeSlug)}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={() => setToolsMenuOpen(false)}
+                      className="flex items-start gap-2.5 px-3.5 py-2 text-left hover:bg-slate-50 dark:hover:bg-slate-800/80 transition-colors"
+                    >
+                      <Eye className="w-3.5 h-3.5 mt-0.5 text-slate-500 dark:text-slate-400 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-slate-900 dark:text-slate-100 flex items-center gap-1">
+                          Draft Preview
+                          <ExternalLink className="w-3 h-3 text-slate-400" />
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Inspect unpublished render
+                        </div>
+                      </div>
+                    </a>
+
+                    {currentInstance && (
+                      <a
+                        role="menuitem"
+                        href={`https://${erpAdminHost}/app/web-page`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() => setToolsMenuOpen(false)}
+                        className="flex items-start gap-2.5 px-3.5 py-2 text-left hover:bg-slate-50 dark:hover:bg-slate-800/80 transition-colors"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5 mt-0.5 text-slate-500 dark:text-slate-400 shrink-0" />
+                        <div className="min-w-0">
+                          <div className="text-xs font-medium text-slate-900 dark:text-slate-100">
+                            ERP Admin Desk
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                            Frappe Desk Web Pages
+                          </div>
+                        </div>
+                      </a>
+                    )}
+
+                    <div
+                      className="my-1.5 border-t border-slate-100 dark:border-slate-800"
+                      role="separator"
+                    />
+
+                    <button
+                      role="menuitem"
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        setToolsMenuOpen(false);
+                        void run(async () => {
+                          await api.syncWebsite(website.id);
+                        }, 'Two-way Frappe Desk sync queued. Pages & settings mirror cleanly while ERP Admin stays isolated.');
+                      }}
+                      className="w-full flex items-start gap-2.5 px-3.5 py-2 text-left hover:bg-slate-50 dark:hover:bg-slate-800/80 disabled:opacity-50 transition-colors"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5 mt-0.5 text-slate-500 dark:text-slate-400 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-slate-900 dark:text-slate-100">
+                          Sync Frappe
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Mirror pages &amp; settings
+                        </div>
+                      </div>
+                    </button>
+
+                    <button
+                      role="menuitem"
+                      type="button"
+                      onClick={() => {
+                        setToolsMenuOpen(false);
+                        exportStaticHtml();
+                      }}
+                      className="w-full flex items-start gap-2.5 px-3.5 py-2 text-left hover:bg-slate-50 dark:hover:bg-slate-800/80 transition-colors"
+                    >
+                      <Download className="w-3.5 h-3.5 mt-0.5 text-slate-500 dark:text-slate-400 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-slate-900 dark:text-slate-100">
+                          Export HTML
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Download active page markup
+                        </div>
+                      </div>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  void run(async () => {
+                    await api.updateWebsitePages(website.id, pages, website.version);
+                  }, 'Pages saved and queued for Frappe Desk sync.')
+                }
+                className="min-h-[44px] sm:min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-slate-800 dark:text-slate-100 bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-60 transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700"
+              >
+                <Save className="w-3.5 h-3.5" />
+                Save Pages
+              </button>
+
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  void run(async () => {
+                    await api.publishWebsite(website.id, website.version);
+                  }, 'Website publish job queued! Public storefront is separated from ERP Admin.')
+                }
+                className="min-h-[44px] sm:min-h-[38px] inline-flex items-center justify-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700"
+              >
+                <Rocket className="w-3.5 h-3.5" />
+                Publish Site
+              </button>
             </div>
           )}
         </div>
-
-        {website && (
-          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full lg:w-auto shrink-0">
-            {currentInstance && onOpenWorkspace && (
-              <button
-                type="button"
-                onClick={() => onOpenWorkspace(currentInstance.id)}
-                className="min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                Workspace
-              </button>
-            )}
-            <a
-              href={publicHref}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 rounded-lg hover:bg-emerald-50 dark:hover:bg-emerald-950/30 whitespace-nowrap"
-            >
-              Open Public Site
-              <ExternalLink className="w-3.5 h-3.5" />
-            </a>
-            <a
-              href={`/api/websites/${encodeURIComponent(website.id)}/preview/${encodeURIComponent(activePage?.slug || effectiveHomeSlug)}`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
-            >
-              Draft Preview
-              <ExternalLink className="w-3.5 h-3.5" />
-            </a>
-            {currentInstance && (
-              <a
-                href={`https://${erpAdminHost}/app/web-page`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
-                title="Open ERPNext Admin Desk Web Pages"
-              >
-                ERP Admin Desk
-                <ExternalLink className="w-3.5 h-3.5" />
-              </a>
-            )}
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() =>
-                void run(async () => {
-                  await api.syncWebsite(website.id);
-                }, 'Two-way Frappe Desk sync queued. Pages & settings mirror cleanly while ERP Admin stays isolated.')
-              }
-              className="min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              Sync Frappe
-            </button>
-            <button
-              type="button"
-              onClick={exportStaticHtml}
-              className="min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
-            >
-              <Download className="w-3.5 h-3.5" />
-              Export HTML
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() =>
-                void run(async () => {
-                  await api.updateWebsitePages(website.id, pages, website.version);
-                }, 'Pages saved and queued for Frappe Desk sync.')
-              }
-              className="min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
-            >
-              <Save className="w-3.5 h-3.5" />
-              Save Pages
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() =>
-                void run(async () => {
-                  await api.publishWebsite(website.id, website.version);
-                }, 'Website publish job queued! Public storefront is separated from ERP Admin.')
-              }
-              className="col-span-2 sm:col-span-1 min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap"
-            >
-              <Rocket className="w-3.5 h-3.5" />
-              Publish Site
-            </button>
-          </div>
-        )}
       </div>
 
       {/* Explicit URL Flow Separation Strip */}
       {website && currentInstance && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 flex items-center justify-between gap-3">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3 flex items-center justify-between gap-3">
             <div className="min-w-0">
               <div className="text-[11px] font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
                 Public Customer Website
@@ -827,14 +950,14 @@ export function WebsiteBuilderPage({
               href={publicHref}
               target="_blank"
               rel="noopener noreferrer"
-              className="min-h-[40px] px-3 py-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 rounded-lg hover:bg-emerald-50 dark:hover:bg-emerald-950/30 whitespace-nowrap shrink-0 inline-flex items-center gap-1"
+              className="min-h-[38px] px-3 py-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/80 rounded-lg hover:bg-emerald-50 dark:hover:bg-emerald-950/30 transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700"
             >
               Visit
               <ExternalLink className="w-3 h-3" />
             </a>
           </div>
 
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 flex items-center justify-between gap-3">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3 flex items-center justify-between gap-3">
             <div className="min-w-0">
               <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
                 ERP User Admin Side (/app)
@@ -850,7 +973,7 @@ export function WebsiteBuilderPage({
               href={`https://${erpAdminHost}/app`}
               target="_blank"
               rel="noopener noreferrer"
-              className="min-h-[40px] px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 inline-flex items-center gap-1"
+              className="min-h-[38px] px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700"
             >
               Open ERP
               <ExternalLink className="w-3 h-3" />
@@ -2571,26 +2694,26 @@ export function WebsiteBuilderPage({
                 mobilePane === 'preview' ? 'block' : 'hidden xl:block'
               }`}
             >
-              <div className="flex flex-wrap items-center justify-between px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 gap-2">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 gap-2.5">
                 <a
                   href={publicHref}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="flex items-center gap-2 text-xs text-slate-600 hover:text-emerald-700 dark:text-slate-400 dark:hover:text-emerald-400 font-mono truncate min-w-0"
+                  className="flex items-center gap-2 text-xs text-slate-600 hover:text-emerald-700 dark:text-slate-400 dark:hover:text-emerald-400 font-mono truncate min-w-0 flex-1"
                 >
                   <Globe className="w-3.5 h-3.5 shrink-0" />
                   <span className="truncate">{activeWebsiteDomain ?? sitePublicPath}</span>
                   <ExternalLink className="w-3 h-3 shrink-0" />
                 </a>
 
-                <div className="flex items-center gap-2 flex-wrap">
-                  <div className="flex items-center gap-1 overflow-x-auto max-w-[260px]">
+                <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0 max-w-full">
+                  <div className="flex items-center gap-1 overflow-x-auto max-w-[190px] sm:max-w-[230px]">
                     {pages.map((p) => (
                       <button
                         key={p.id}
                         type="button"
                         onClick={() => setActivePageId(p.id)}
-                        className={`px-2 py-1 text-[11px] font-medium rounded whitespace-nowrap transition-colors ${
+                        className={`px-2 py-1 text-[11px] font-medium rounded whitespace-nowrap transition-colors shrink-0 ${
                           p.id === activePage?.id
                             ? 'bg-emerald-700 text-white'
                             : 'text-slate-500 hover:text-slate-900 dark:hover:text-slate-100'
@@ -2601,7 +2724,7 @@ export function WebsiteBuilderPage({
                     ))}
                   </div>
 
-                  <div className="flex items-center gap-1 p-0.5 bg-slate-200/70 dark:bg-slate-800 rounded-md shrink-0">
+                  <div className="flex items-center gap-1 p-0.5 bg-slate-200/70 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md shrink-0">
                     {(
                       [
                         ['desktop', Monitor, 'Desktop preview'],

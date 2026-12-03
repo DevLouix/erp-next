@@ -19,6 +19,8 @@ import type {
   Website,
   WebsiteDomainAlias,
   WebsitePage,
+  WebsiteRedirectRule,
+  WebsiteSiteSettings,
   WebsiteSiteStatus,
   WebsiteStatus,
   WebsiteTemplateId,
@@ -74,6 +76,8 @@ export interface CreateWebsiteData {
   title: string;
   accentColor: string;
   pages: WebsitePage[];
+  siteSettings?: WebsiteSiteSettings;
+  redirects?: WebsiteRedirectRule[];
 }
 
 export interface UpdateWebsiteData {
@@ -86,6 +90,8 @@ export interface UpdateWebsiteData {
   siteStatus?: WebsiteSiteStatus;
   siteError?: string | null;
   pages?: WebsitePage[];
+  siteSettings?: WebsiteSiteSettings;
+  redirects?: WebsiteRedirectRule[];
   customDomain?: string | null;
   customDomainVerificationToken?: string | null;
   customDomainStatus?: CustomDomainStatus | null;

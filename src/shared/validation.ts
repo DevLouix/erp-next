@@ -175,6 +175,140 @@ export const createWebsiteSchema = z.object({
   templateId: z.enum(WEBSITE_TEMPLATES),
 });
 
+export const WEBSITE_THEME_PRESETS = [
+  'editorial-light',
+  'executive-slate',
+  'warm-stone',
+  'high-contrast',
+] as const;
+
+export const WEBSITE_FONT_PAIRINGS = [
+  'jakarta-dm',
+  'playfair-source',
+  'manrope-mono',
+  'bricolage-public',
+] as const;
+
+export const WEBSITE_HEADER_STYLES = ['sticky', 'minimal', 'static'] as const;
+export const WEBSITE_TRAILING_SLASH_MODES = ['ignore', 'strip', 'append'] as const;
+
+function isSafeLinkHref(value: string): boolean {
+  const v = value.trim();
+  if (!v) return true;
+  if (v.startsWith('/') && !v.startsWith('//')) return true;
+  if (v.startsWith('#')) return true;
+  return /^(https?:|mailto:|tel:)/i.test(v);
+}
+
+function isSafeHttpsOrEmpty(value: string): boolean {
+  const v = value.trim();
+  return v === '' || /^https:\/\/[^\s]+$/i.test(v);
+}
+
+export function isSafeCustomCss(value: string): boolean {
+  if (!value) return true;
+  const lower = value.toLowerCase();
+  return (
+    !lower.includes('<') &&
+    !lower.includes('expression(') &&
+    !lower.includes('javascript:') &&
+    !lower.includes('@import')
+  );
+}
+
+export function normalizeRedirectSourcePath(raw: string): string {
+  let cleaned = raw.trim();
+  if (!cleaned) return '/';
+  if (/^https?:\/\//i.test(cleaned)) {
+    try {
+      cleaned = new URL(cleaned).pathname;
+    } catch {
+      return '/';
+    }
+  }
+  const withoutQuery = cleaned.split('?')[0]?.split('#')[0] ?? cleaned;
+  let normalized = withoutQuery.startsWith('/') ? withoutQuery : `/${withoutQuery}`;
+  normalized = normalized.replace(/\/{2,}/g, '/');
+  if (normalized.length > 1 && normalized.endsWith('/')) {
+    normalized = normalized.slice(0, -1);
+  }
+  return normalized.toLowerCase();
+}
+
+export const websiteNavLinkSchema = z.object({
+  label: z.string().trim().min(1, 'Link label is required').max(48),
+  href: z
+    .string()
+    .trim()
+    .min(1, 'Link destination is required')
+    .max(512)
+    .refine(isSafeLinkHref, 'Link must be a relative path (/...) or http(s)/mailto/tel URL'),
+  external: z.boolean().optional(),
+});
+
+export const websiteSiteSettingsSchema = z.object({
+  homePageSlug: z
+    .string()
+    .trim()
+    .min(1)
+    .max(80)
+    .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'Home page slug must be lowercase alphanumeric')
+    .optional(),
+  themePreset: z.enum(WEBSITE_THEME_PRESETS).optional(),
+  fontPairing: z.enum(WEBSITE_FONT_PAIRINGS).optional(),
+  headerStyle: z.enum(WEBSITE_HEADER_STYLES).optional(),
+  showHeaderCta: z.boolean().optional(),
+  headerCtaLabel: z.string().trim().max(48).optional(),
+  headerCtaHref: z
+    .string()
+    .trim()
+    .max(512)
+    .refine(isSafeLinkHref, 'Header CTA URL must start with /, #, https://, or http://')
+    .optional(),
+  customNavLinks: z.array(websiteNavLinkSchema).max(12, 'Maximum 12 header links').optional(),
+  footerText: z.string().trim().max(240).optional(),
+  footerLinks: z.array(websiteNavLinkSchema).max(12, 'Maximum 12 footer links').optional(),
+  faviconUrl: z
+    .string()
+    .trim()
+    .max(2048)
+    .refine(isSafeHttpsOrEmpty, 'Favicon URL must start with https://')
+    .optional(),
+  ogImageUrl: z
+    .string()
+    .trim()
+    .max(2048)
+    .refine(isSafeHttpsOrEmpty, 'Social Share Image URL must start with https://')
+    .optional(),
+  searchEngineIndexing: z.boolean().optional(),
+  trailingSlashMode: z.enum(WEBSITE_TRAILING_SLASH_MODES).optional(),
+  announcementEnabled: z.boolean().optional(),
+  announcementText: z.string().trim().max(180).optional(),
+  announcementHref: z
+    .string()
+    .trim()
+    .max(512)
+    .refine(isSafeLinkHref, 'Announcement link must start with /, #, https://, or http://')
+    .optional(),
+  analyticsId: z
+    .string()
+    .trim()
+    .max(80)
+    .refine(
+      (v) =>
+        v === '' ||
+        /^G-[A-Z0-9]{4,16}$/i.test(v) ||
+        /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i.test(v),
+      'Enter a GA4 Measurement ID (G-XXXXXXXX) or analytics domain',
+    )
+    .optional(),
+  customCss: z
+    .string()
+    .max(20000)
+    .refine(isSafeCustomCss, 'Custom CSS cannot contain HTML tags, @import, or script expressions')
+    .optional(),
+});
+
 export const websiteSettingsSchema = z.object({
   title: z.string().trim().min(1, 'Site title is required').max(120),
   tagline: z.string().trim().max(240),
@@ -183,7 +317,94 @@ export const websiteSettingsSchema = z.object({
     .string()
     .trim()
     .max(2048)
-    .refine((v) => v === '' || /^https:\/\/[^\s]+$/i.test(v), 'Logo URL must start with https://'),
+    .refine(isSafeHttpsOrEmpty, 'Logo URL must start with https://'),
+  siteSettings: websiteSiteSettingsSchema.optional(),
+});
+
+export const websiteRedirectRuleSchema = z
+  .object({
+    id: z.string().trim().min(1).max(64),
+    sourcePath: z
+      .string()
+      .trim()
+      .min(1, 'Source path is required')
+      .max(256)
+      .transform(normalizeRedirectSourcePath)
+      .refine(
+        (v) =>
+          v !== '/' &&
+          !v.startsWith('/api') &&
+          !v.startsWith('/auth') &&
+          !v.startsWith('/sites/') &&
+          !/\s/.test(v),
+        'Source path must be a clean sub-path (e.g. /old-page or /blog/*) and cannot override platform routes',
+      )
+      .refine(
+        (v) => !v.includes('*') || /^\/(?:[^*]*)\*$/.test(v),
+        'Wildcard (*) may only be placed at the end of a redirect path (e.g. /blog/*)',
+      ),
+    targetUrl: z
+      .string()
+      .trim()
+      .min(1, 'Target URL or path is required')
+      .max(1024)
+      .refine(
+        (v) => (v.startsWith('/') && !v.startsWith('//')) || /^https?:\/\/[^\s]+$/i.test(v),
+        'Target must start with / (relative path) or http(s)://',
+      ),
+    statusCode: z.union([z.literal(301), z.literal(302)]),
+    enabled: z.boolean(),
+    preserveQuery: z.boolean(),
+  })
+  .refine(
+    (rule) => {
+      if (!rule.targetUrl.startsWith('/')) return true;
+      const targetNorm = normalizeRedirectSourcePath(rule.targetUrl);
+      return targetNorm !== rule.sourcePath;
+    },
+    { message: 'Redirect rule cannot point directly to itself', path: ['targetUrl'] },
+  );
+
+export const websiteRedirectsSchema = z
+  .array(websiteRedirectRuleSchema)
+  .max(100, 'Maximum of 100 redirect rules per website')
+  .superRefine((rules, ctx) => {
+    const seen = new Set<string>();
+    const activeTargets = new Map<string, string>();
+    for (let i = 0; i < rules.length; i += 1) {
+      const rule = rules[i]!;
+      if (seen.has(rule.sourcePath)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Duplicate redirect source path "${rule.sourcePath}"`,
+          path: [i, 'sourcePath'],
+        });
+      }
+      seen.add(rule.sourcePath);
+      if (rule.enabled && rule.targetUrl.startsWith('/')) {
+        activeTargets.set(rule.sourcePath, normalizeRedirectSourcePath(rule.targetUrl));
+      }
+    }
+    for (let i = 0; i < rules.length; i += 1) {
+      const rule = rules[i]!;
+      if (!rule.enabled || !rule.targetUrl.startsWith('/')) continue;
+      const dest = normalizeRedirectSourcePath(rule.targetUrl);
+      const hop = activeTargets.get(dest);
+      if (hop === rule.sourcePath) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Redirect loop detected between "${rule.sourcePath}" and "${dest}"`,
+          path: [i, 'targetUrl'],
+        });
+      }
+    }
+  });
+
+export const websiteInquirySchema = z.object({
+  name: z.string().trim().min(2, 'Please enter your name').max(100),
+  email: z.string().trim().email('Please enter a valid email address').max(180),
+  company: z.string().trim().max(120).optional().default(''),
+  message: z.string().trim().min(5, 'Please include a short message').max(2000),
 });
 
 export const pageSettingsSchema = z.object({

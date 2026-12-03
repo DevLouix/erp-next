@@ -227,6 +227,8 @@ export class BackupService {
             logoUrl: w.logoUrl,
             status: w.status,
             pages: w.pages,
+            siteSettings: w.siteSettings,
+            redirects: w.redirects,
             customDomain: w.customDomain,
             domainAliases: w.domainAliases.map((a) => a.domain),
           };

@@ -57,6 +57,9 @@ services:
       - path: .env
         required: false
     environment:
+      NODE_ENV: production
+      PORT: "3000"
+      SERVE_STATIC: "true"
       DATABASE_URL: postgresql://erpnext:${PLATFORM_DB_PASSWORD:-erpnext}@platform-postgres:5432/erpnext_platform
     ports:
       # Host port is configurable so this stack can coexist with other
@@ -68,11 +71,11 @@ services:
       frappe-backup-volume-init:
         condition: service_completed_successfully
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:' + (process.env.PORT || '3000') + '/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 10s
       timeout: 5s
       retries: 12
-      start_period: 15s
+      start_period: 45s
     volumes:
       - frappe-backups:/home/frappe/frappe-bench/archived-backups:ro
 
@@ -91,6 +94,7 @@ services:
       - path: .env
         required: false
     environment:
+      NODE_ENV: production
       DATABASE_URL: postgresql://erpnext:${PLATFORM_DB_PASSWORD:-erpnext}@platform-postgres:5432/erpnext_platform
       BENCH_PATH: /home/frappe/frappe-bench
       BENCH_BIN: bench

@@ -26,7 +26,12 @@ import type {
   WebsiteStatus,
   WebsiteTemplateId,
 } from '../../shared/types.js';
-import { normalizeWebsitePages } from '../../shared/templates.js';
+import {
+  defaultWebsiteSiteSettings,
+  normalizeWebsitePages,
+  normalizeWebsiteRedirects,
+  normalizeWebsiteSiteSettings,
+} from '../../shared/templates.js';
 import { SCALING_TIER_SPECS } from '../../shared/validation.js';
 import { ConflictError, DuplicateError, NotFoundError } from '../core/errors.js';
 
@@ -196,6 +201,8 @@ function toWebsite(row: Record<string, unknown>): Website {
   const aliases = Array.isArray(row.domainAliases)
     ? (row.domainAliases as Record<string, unknown>[]).map(toWebsiteAlias)
     : [];
+  const title = String(row.title);
+  const tagline = String(row.tagline ?? '');
   return {
     id: String(row.id),
     instanceId: String(row.instanceId),
@@ -205,12 +212,14 @@ function toWebsite(row: Record<string, unknown>): Website {
     siteError: (row.siteError as string | null) ?? null,
     slug: String(row.slug),
     templateId: row.templateId as WebsiteTemplateId,
-    title: String(row.title),
-    tagline: String(row.tagline ?? ''),
+    title,
+    tagline,
     accentColor: String(row.accentColor ?? '#0D9488'),
     logoUrl: String(row.logoUrl ?? ''),
     status: row.status as WebsiteStatus,
     pages: normalizeWebsitePages(row.pages),
+    siteSettings: normalizeWebsiteSiteSettings(row.siteSettings, title, tagline),
+    redirects: normalizeWebsiteRedirects(row.redirects),
     customDomain: (row.customDomain as string | null) ?? null,
     customDomainVerificationToken: (row.customDomainVerificationToken as string | null) ?? null,
     customDomainStatus: (row.customDomainStatus as CustomDomainStatus | null) ?? null,
@@ -593,6 +602,8 @@ export class PrismaUnitOfWork implements UnitOfWork {
               title: data.title,
               accentColor: data.accentColor,
               pages: data.pages,
+              siteSettings: data.siteSettings ?? defaultWebsiteSiteSettings(data.title),
+              redirects: data.redirects ?? [],
             },
             include: { domainAliases: true },
           });
@@ -625,6 +636,8 @@ export class PrismaUnitOfWork implements UnitOfWork {
         if (patch.siteStatus !== undefined) dbPatch.siteStatus = patch.siteStatus;
         if (patch.siteError !== undefined) dbPatch.siteError = patch.siteError;
         if (patch.pages !== undefined) dbPatch.pages = patch.pages;
+        if (patch.siteSettings !== undefined) dbPatch.siteSettings = patch.siteSettings;
+        if (patch.redirects !== undefined) dbPatch.redirects = patch.redirects;
         if (patch.customDomain !== undefined) dbPatch.customDomain = patch.customDomain;
         if (patch.customDomainVerificationToken !== undefined)
           dbPatch.customDomainVerificationToken = patch.customDomainVerificationToken;

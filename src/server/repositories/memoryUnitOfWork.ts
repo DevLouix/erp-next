@@ -15,7 +15,7 @@ import type {
   WebsiteDomainAlias,
 } from '../../shared/types.js';
 import { BACKUP_SCHEMA_VERSION } from '../../shared/types.js';
-import { createTemplatePages } from '../../shared/templates.js';
+import { createTemplatePages, defaultWebsiteSiteSettings } from '../../shared/templates.js';
 import { encryptCredential } from '../core/crypto.js';
 import { ConflictError, DuplicateError, NotFoundError } from '../core/errors.js';
 import type {
@@ -432,6 +432,13 @@ export class MemoryUnitOfWork implements UnitOfWork {
           logoUrl: '',
           status: 'draft',
           pages: data.pages,
+          siteSettings:
+            data.siteSettings ??
+            defaultWebsiteSiteSettings(
+              data.title,
+              'Connected directly to your ERPNext operational core.',
+            ),
+          redirects: data.redirects ?? [],
           customDomain: null,
           customDomainVerificationToken: null,
           customDomainStatus: null,
@@ -914,6 +921,24 @@ export class MemoryUnitOfWork implements UnitOfWork {
       logoUrl: '',
       status: 'published',
       pages: createTemplatePages('consulting-studio', () => `blk_${randomUUID().slice(0, 8)}`),
+      siteSettings: {
+        ...defaultWebsiteSiteSettings(
+          'Meridian Freight Group',
+          'Real-time global freight forwarding powered by unified ERP accounting.',
+        ),
+        headerCtaLabel: 'Client Desk',
+        headerCtaHref: '/work',
+      },
+      redirects: [
+        {
+          id: 'redir_meridian_1',
+          sourcePath: '/case-studies',
+          targetUrl: '/work',
+          statusCode: 301,
+          enabled: true,
+          preserveQuery: true,
+        },
+      ],
       customDomain: 'www.meridianfreight.com',
       customDomainVerificationToken: 'erpnext-web=44b192cc',
       customDomainStatus: 'active',
@@ -952,6 +977,11 @@ export class MemoryUnitOfWork implements UnitOfWork {
       logoUrl: '',
       status: 'draft',
       pages: createTemplatePages('modern-manufacturing', () => `blk_${randomUUID().slice(0, 8)}`),
+      siteSettings: defaultWebsiteSiteSettings(
+        'Vanguard Precision CNC',
+        'AS9100 aerospace machining with real-time BOM traceability.',
+      ),
+      redirects: [],
       customDomain: null,
       customDomainVerificationToken: null,
       customDomainStatus: null,
@@ -1065,6 +1095,8 @@ export class MemoryUnitOfWork implements UnitOfWork {
         logoUrl: w.logoUrl,
         status: w.status,
         pages: w.pages,
+        siteSettings: w.siteSettings,
+        redirects: w.redirects,
         customDomain: w.customDomain,
         domainAliases: w.domainAliases.map((a) => a.domain),
       })),

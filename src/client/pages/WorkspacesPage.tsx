@@ -251,7 +251,14 @@ export function WorkspacesPage({
                         <>
                           <span aria-hidden="true">·</span>
                           <a
-                            href={`/sites/${encodeURIComponent(website.slug)}`}
+                            href={
+                              website.customDomain &&
+                              ['active', 'configuring', 'verified'].includes(
+                                website.customDomainStatus ?? '',
+                              )
+                                ? `https://${website.customDomain}`
+                                : `/sites/${encodeURIComponent(website.slug)}`
+                            }
                             target="_blank"
                             rel="noopener noreferrer"
                             onClick={(e) => e.stopPropagation()}
@@ -284,7 +291,14 @@ export function WorkspacesPage({
                       </button>
                       {inst.status === 'ready' && (
                         <a
-                          href={inst.url}
+                          href={
+                            inst.customDomain &&
+                            ['active', 'configuring', 'verified'].includes(
+                              inst.customDomainStatus ?? '',
+                            )
+                              ? `https://${inst.customDomain}/app`
+                              : `${inst.url.replace(/\/$/, '')}/app`
+                          }
                           target="_blank"
                           rel="noopener noreferrer"
                           onClick={(e) => e.stopPropagation()}
@@ -383,11 +397,18 @@ export function WorkspacesPage({
                                 <span className="capitalize">{website.status}</span>
                               </button>
                               <a
-                                href={`/sites/${encodeURIComponent(website.slug)}`}
+                                href={
+                                  website.customDomain &&
+                                  ['active', 'configuring', 'verified'].includes(
+                                    website.customDomainStatus ?? '',
+                                  )
+                                    ? `https://${website.customDomain}`
+                                    : `/sites/${encodeURIComponent(website.slug)}`
+                                }
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 onClick={(e) => e.stopPropagation()}
-                                title={`Open /sites/${website.slug}`}
+                                title={`Open ${website.customDomain ?? `/sites/${website.slug}`}`}
                                 className="text-emerald-700 dark:text-emerald-400 hover:text-emerald-800 p-1"
                                 aria-label={`Open ${website.title}`}
                               >
@@ -412,7 +433,14 @@ export function WorkspacesPage({
                           <div className="inline-flex items-center gap-2">
                             {inst.status === 'ready' && (
                               <a
-                                href={inst.url}
+                                href={
+                                  inst.customDomain &&
+                                  ['active', 'configuring', 'verified'].includes(
+                                    inst.customDomainStatus ?? '',
+                                  )
+                                    ? `https://${inst.customDomain}/app`
+                                    : `${inst.url.replace(/\/$/, '')}/app`
+                                }
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 onClick={(e) => e.stopPropagation()}

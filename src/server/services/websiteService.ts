@@ -1,10 +1,18 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { resolveTxt } from 'node:dns/promises';
-import type { User, Website, WebsitePage, WebsiteTemplateId } from '../../shared/types.js';
-import { createTemplatePages, getWebsiteTemplate } from '../../shared/templates.js';
+import type { User, Website, WebsitePage, WebsiteRedirectRule, WebsiteTemplateId } from '../../shared/types.js';
+import {
+  createTemplatePages,
+  defaultWebsiteSiteSettings,
+  getWebsiteTemplate,
+  normalizeWebsiteSiteSettings,
+  resolveHomePageSlug,
+} from '../../shared/templates.js';
 import {
   normalizeCustomDomain,
+  websiteInquirySchema,
   websitePageSchema,
+  websiteRedirectsSchema,
   websiteSettingsSchema,
 } from '../../shared/validation.js';
 import { NotFoundError, ValidationError } from '../core/errors.js';
@@ -78,6 +86,11 @@ export class WebsiteService {
       title: instance.companyName,
       accentColor: template.accentColor,
       pages: createTemplatePages(template.id, () => `blk_${randomUUID().slice(0, 8)}`),
+      siteSettings: defaultWebsiteSiteSettings(
+        instance.companyName,
+        'Connected directly to your ERPNext operational core.',
+      ),
+      redirects: [],
     });
 
     await this.uow.jobs.enqueue({
@@ -147,7 +160,33 @@ export class WebsiteService {
   ): Promise<Website> {
     const website = await this.getFor(user, websiteId);
     const settings = websiteSettingsSchema.parse(rawSettings);
-    const updated = await this.uow.websites.update(website.id, settings, expectedVersion);
+    const mergedSiteSettings = settings.siteSettings
+      ? normalizeWebsiteSiteSettings(
+          { ...website.siteSettings, ...settings.siteSettings },
+          settings.title,
+          settings.tagline,
+        )
+      : website.siteSettings;
+    if (
+      mergedSiteSettings.homePageSlug &&
+      !website.pages.some((p) => p.slug === mergedSiteSettings.homePageSlug)
+    ) {
+      throw new ValidationError(
+        `Home page slug "/${mergedSiteSettings.homePageSlug}" does not exist on this site`,
+      );
+    }
+
+    const updated = await this.uow.websites.update(
+      website.id,
+      {
+        title: settings.title,
+        tagline: settings.tagline,
+        accentColor: settings.accentColor,
+        logoUrl: settings.logoUrl,
+        siteSettings: mergedSiteSettings,
+      },
+      expectedVersion,
+    );
     await this.enqueueWebsiteSync(updated.instanceId, updated.siteStatus);
     await this.eventBus.emit({
       type: 'website.updated',
@@ -177,7 +216,17 @@ export class WebsiteService {
       slugs.add(page.slug);
     }
 
-    const updated = await this.uow.websites.update(website.id, { pages }, expectedVersion);
+    const effectiveHome = resolveHomePageSlug(pages, website.siteSettings?.homePageSlug);
+    const nextSiteSettings =
+      website.siteSettings && website.siteSettings.homePageSlug !== effectiveHome
+        ? { ...website.siteSettings, homePageSlug: effectiveHome }
+        : website.siteSettings;
+
+    const updated = await this.uow.websites.update(
+      website.id,
+      { pages, ...(nextSiteSettings ? { siteSettings: nextSiteSettings } : {}) },
+      expectedVersion,
+    );
     await this.enqueueWebsiteSync(updated.instanceId, updated.siteStatus);
     await this.eventBus.emit({
       type: 'website.updated',
@@ -189,6 +238,53 @@ export class WebsiteService {
       metadata: { pageCount: pages.length, version: updated.version },
     });
     return updated;
+  }
+
+  async updateRedirects(
+    user: User,
+    websiteId: string,
+    rawRedirects: unknown,
+    expectedVersion: number,
+  ): Promise<Website> {
+    const website = await this.getFor(user, websiteId);
+    const redirects: WebsiteRedirectRule[] = websiteRedirectsSchema.parse(rawRedirects);
+    const updated = await this.uow.websites.update(website.id, { redirects }, expectedVersion);
+    await this.enqueueWebsiteSync(updated.instanceId, updated.siteStatus);
+    await this.eventBus.emit({
+      type: 'website.redirects_updated',
+      module: 'websites',
+      actorUserId: user.id,
+      targetType: 'website',
+      targetId: updated.id,
+      summary: `Updated ${redirects.length} URL redirect rule(s) for ${updated.title}`,
+      metadata: { count: redirects.length, version: updated.version },
+    });
+    return updated;
+  }
+
+  async submitPublicInquiry(
+    websiteIdOrSlug: string,
+    rawPayload: unknown,
+  ): Promise<{ ok: true; websiteTitle: string }> {
+    const inquiry = websiteInquirySchema.parse(rawPayload);
+    const all = await this.uow.websites.listAll();
+    const website = all.find((w) => w.id === websiteIdOrSlug || w.slug === websiteIdOrSlug) ?? null;
+    if (!website) {
+      throw new NotFoundError('Website not found');
+    }
+    await this.eventBus.emit({
+      type: 'website.inquiry_submitted',
+      module: 'websites',
+      targetType: 'website',
+      targetId: website.id,
+      summary: `New inquiry from ${inquiry.name}${inquiry.company ? ` (${inquiry.company})` : ''} on ${website.title}`,
+      metadata: {
+        email: inquiry.email,
+        company: inquiry.company,
+        name: inquiry.name,
+      },
+    });
+    return { ok: true, websiteTitle: website.title };
   }
 
   async syncWithFrappe(user: User, websiteId: string): Promise<Website> {

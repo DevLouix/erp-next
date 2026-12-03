@@ -335,7 +335,7 @@ wait_for_api() {
   command -v curl >/dev/null 2>&1 || return 0
   local port url deadline
   port="$(get_env PLATFORM_API_PORT)"
-  url="http://localhost:${port}/login"
+  url="http://localhost:${port}/health"
   deadline=$(( SECONDS + 180 ))
   log "Waiting for the platform API at $url ..."
   until curl -fsS -o /dev/null "$url" 2>/dev/null; do

@@ -113,6 +113,58 @@ export type WebsiteTemplateId =
   | 'retail-commerce'
   | 'consulting-studio';
 
+export type WebsiteThemePreset =
+  | 'editorial-light'
+  | 'executive-slate'
+  | 'warm-stone'
+  | 'high-contrast';
+
+export type WebsiteFontPairing =
+  | 'jakarta-dm'
+  | 'playfair-source'
+  | 'manrope-mono'
+  | 'bricolage-public';
+
+export type WebsiteHeaderStyle = 'sticky' | 'minimal' | 'static';
+export type WebsiteTrailingSlashMode = 'ignore' | 'strip' | 'append';
+
+export interface WebsiteNavLink {
+  label: string;
+  href: string;
+  external?: boolean;
+}
+
+export interface WebsiteRedirectRule {
+  id: string;
+  sourcePath: string;
+  targetUrl: string;
+  statusCode: 301 | 302;
+  enabled: boolean;
+  preserveQuery: boolean;
+}
+
+export interface WebsiteSiteSettings {
+  homePageSlug: string;
+  themePreset: WebsiteThemePreset;
+  fontPairing: WebsiteFontPairing;
+  headerStyle: WebsiteHeaderStyle;
+  showHeaderCta: boolean;
+  headerCtaLabel: string;
+  headerCtaHref: string;
+  customNavLinks: WebsiteNavLink[];
+  footerText: string;
+  footerLinks: WebsiteNavLink[];
+  faviconUrl: string;
+  ogImageUrl: string;
+  searchEngineIndexing: boolean;
+  trailingSlashMode: WebsiteTrailingSlashMode;
+  announcementEnabled: boolean;
+  announcementText: string;
+  announcementHref: string;
+  analyticsId: string;
+  customCss: string;
+}
+
 export type WebsiteBlockType =
   | 'hero'
   | 'logo-strip'
@@ -186,6 +238,8 @@ export interface Website {
   logoUrl: string;
   status: WebsiteStatus;
   pages: WebsitePage[];
+  siteSettings: WebsiteSiteSettings;
+  redirects: WebsiteRedirectRule[];
   customDomain: string | null;
   customDomainVerificationToken: string | null;
   customDomainStatus: CustomDomainStatus | null;
@@ -288,6 +342,8 @@ export interface PlatformSnapshot {
     logoUrl: string;
     status: WebsiteStatus;
     pages: WebsitePage[];
+    siteSettings?: WebsiteSiteSettings;
+    redirects?: WebsiteRedirectRule[];
     customDomain: string | null;
     domainAliases: string[];
   }>;
@@ -337,6 +393,8 @@ export type DomainEventType =
   | 'website.created'
   | 'website.provisioned'
   | 'website.updated'
+  | 'website.redirects_updated'
+  | 'website.inquiry_submitted'
   | 'website.published'
   | 'website.domain_updated'
   | 'website.alias_added'

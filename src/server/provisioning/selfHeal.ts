@@ -207,15 +207,23 @@ export async function runSelfHealingPass(
     return report;
   }
 
+  const websitesByInstance = new Map(websites.map((w) => [w.instanceId, w]));
+
   for (const instance of instances) {
     if (instance.status === 'deleting') continue;
-    if (instance.status === 'ready' && opts.bench && instance.hostname !== instance.siteName) {
-      try {
-        if (await opts.bench.hasSite(instance.siteName)) {
-          await opts.bench.addDomain(instance.siteName, instance.hostname);
+    if (instance.status === 'ready' && opts.bench) {
+      if (instance.hostname !== instance.siteName) {
+        try {
+          if (await opts.bench.hasSite(instance.siteName)) {
+            await opts.bench.addDomain(instance.siteName, instance.hostname);
+          }
+        } catch (err) {
+          console.warn(`[self-heal] Failed to link hostname ${instance.hostname}:`, err);
         }
-      } catch (err) {
-        console.warn(`[self-heal] Failed to link hostname ${instance.hostname}:`, err);
+      }
+      const attachedWeb = websitesByInstance.get(instance.id);
+      if (isStartup && (!attachedWeb || attachedWeb.siteName !== instance.siteName)) {
+        await opts.bench.ensureErpAdminLanding(instance.siteName).catch(() => undefined);
       }
     }
     if (

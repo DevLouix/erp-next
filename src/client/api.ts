@@ -15,6 +15,8 @@ import type {
   WebhookSubscription,
   Website,
   WebsitePage,
+  WebsiteRedirectRule,
+  WebsiteSiteSettings,
   WebsiteTemplateId,
 } from '../shared/types.js';
 
@@ -287,6 +289,7 @@ export const api = {
       tagline: string;
       accentColor: string;
       logoUrl: string;
+      siteSettings?: Partial<WebsiteSiteSettings>;
       expectedVersion: number;
     },
   ) =>
@@ -299,6 +302,16 @@ export const api = {
     request<{ website: Website }>(`/api/websites/${encodeURIComponent(websiteId)}/pages`, {
       method: 'PUT',
       body: JSON.stringify({ pages, expectedVersion }),
+    }),
+
+  updateWebsiteRedirects: (
+    websiteId: string,
+    redirects: WebsiteRedirectRule[],
+    expectedVersion: number,
+  ) =>
+    request<{ website: Website }>(`/api/websites/${encodeURIComponent(websiteId)}/redirects`, {
+      method: 'PUT',
+      body: JSON.stringify({ redirects, expectedVersion }),
     }),
 
   publishWebsite: (websiteId: string, expectedVersion: number) =>

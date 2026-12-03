@@ -19,7 +19,12 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
-import type { SiteBackupPart, SiteBackupSettings } from '../../shared/types.js';
+import type {
+  SiteBackupPart,
+  SiteBackupSettings,
+  WebsiteRedirectRule,
+  WebsiteSiteSettings,
+} from '../../shared/types.js';
 import type { FrappeWebsitePage } from '../websites/renderer.js';
 import { BenchCommandError, type CommandResult, type CommandRunner, redact } from './commands.js';
 
@@ -200,12 +205,143 @@ export class BenchClient {
     await this.setHostname(siteName, hostname);
   }
 
+  async ensureErpAdminLanding(siteName: string): Promise<void> {
+    this.assertSafeSiteName(siteName);
+    if (!(await this.hasSite(siteName))) return;
+    const wwwPath = join(this.config.benchPath, 'sites', siteName, 'www');
+    const manifestPath = join(wwwPath, '.platform-pages.json');
+    try {
+      const previous = await this.readWebsiteManifest(manifestPath);
+      for (const filename of [...new Set([...previous.files, ...previous.pendingDelete, 'index.html', 'home.html'])]) {
+        await rm(join(wwwPath, filename), { force: true }).catch(() => undefined);
+      }
+      await this.atomicWrite(
+        manifestPath,
+        JSON.stringify({ files: [], pendingDelete: [], pages: previous.pages }),
+      );
+    } catch {
+      await rm(join(wwwPath, 'index.html'), { force: true }).catch(() => undefined);
+      await rm(join(wwwPath, 'home.html'), { force: true }).catch(() => undefined);
+    }
+    await this.bench([
+      '--site',
+      siteName,
+      'execute',
+      'frappe.db.set_single_value',
+      '--args',
+      JSON.stringify(['Website Settings', 'home_page', 'login']),
+    ]).catch(() => undefined);
+    await this.bench(['--site', siteName, 'clear-website-cache']).catch(() => undefined);
+  }
+
+  private async syncWebsiteSettingsToFrappe(
+    siteName: string,
+    effectiveHomeSlug: string,
+    publishedFlag: 0 | 1,
+    options: {
+      siteSettings?: WebsiteSiteSettings;
+      redirects?: WebsiteRedirectRule[];
+      websiteTitle?: string;
+    },
+  ): Promise<void> {
+    const homePageValue = publishedFlag === 1 ? effectiveHomeSlug : 'login';
+    await this.bench([
+      '--site',
+      siteName,
+      'execute',
+      'frappe.db.set_single_value',
+      '--args',
+      JSON.stringify(['Website Settings', 'home_page', homePageValue]),
+    ]).catch(() => undefined);
+
+    if (options.websiteTitle) {
+      await this.bench([
+        '--site',
+        siteName,
+        'execute',
+        'frappe.db.set_single_value',
+        '--args',
+        JSON.stringify(['Website Settings', 'app_name', options.websiteTitle]),
+      ]).catch(() => undefined);
+    }
+
+    if (options.siteSettings) {
+      const s = options.siteSettings;
+      await this.bench([
+        '--site',
+        siteName,
+        'execute',
+        'frappe.db.set_single_value',
+        '--args',
+        JSON.stringify(['Website Settings', 'copyright', s.footerText || '']),
+      ]).catch(() => undefined);
+
+      if (s.faviconUrl) {
+        await this.bench([
+          '--site',
+          siteName,
+          'execute',
+          'frappe.db.set_single_value',
+          '--args',
+          JSON.stringify(['Website Settings', 'favicon', s.faviconUrl]),
+        ]).catch(() => undefined);
+      }
+
+      const robotsTxt = s.searchEngineIndexing
+        ? 'User-agent: *\nAllow: /'
+        : 'User-agent: *\nDisallow: /';
+      await this.bench([
+        '--site',
+        siteName,
+        'execute',
+        'frappe.db.set_single_value',
+        '--args',
+        JSON.stringify(['Website Settings', 'robots_txt', robotsTxt]),
+      ]).catch(() => undefined);
+    }
+
+    if (Array.isArray(options.redirects)) {
+      const routeRedirects = options.redirects
+        .filter((r) => r.enabled)
+        .map((r) => ({
+          doctype: 'Website Route Redirect',
+          source: r.sourcePath,
+          target: r.targetUrl,
+          redirect_http_status: r.statusCode,
+        }));
+      await this.bench([
+        '--site',
+        siteName,
+        'execute',
+        'frappe.client.save',
+        '--kwargs',
+        JSON.stringify({
+          doc: {
+            doctype: 'Website Settings',
+            name: 'Website Settings',
+            home_page: homePageValue,
+            route_redirects: routeRedirects,
+          },
+        }),
+      ]).catch(() => undefined);
+    }
+  }
+
   async publishWebsite(
     siteName: string,
     pages: FrappeWebsitePage[],
-    options: { published?: boolean } = {},
+    options: {
+      published?: boolean;
+      deskMirrorOnly?: boolean;
+      homePageSlug?: string;
+      siteSettings?: WebsiteSiteSettings;
+      redirects?: WebsiteRedirectRule[];
+      websiteTitle?: string;
+      tagline?: string;
+    } = {},
   ): Promise<void> {
-    const publishedFlag = options.published !== false ? 1 : 0;
+    const deskMirrorOnly = Boolean(options.deskMirrorOnly);
+    const publishedFlag: 0 | 1 = !deskMirrorOnly && options.published !== false ? 1 : 0;
     this.assertSafeSiteName(siteName);
     const unique = new Set<string>();
     for (const page of pages) {
@@ -217,6 +353,13 @@ export class BenchClient {
         throw new Error(`Website HTML did not contain the expected page marker for ${page.slug}`);
       }
     }
+
+    const effectiveHomeSlug =
+      options.homePageSlug && unique.has(options.homePageSlug)
+        ? options.homePageSlug
+        : unique.has('home')
+          ? 'home'
+          : (pages[0]?.slug ?? 'home');
 
     const sitePath = join(this.config.benchPath, 'sites', siteName);
     const siteDirectory = await lstat(sitePath);
@@ -264,7 +407,7 @@ export class BenchClient {
         meta_title: page.metaTitle,
         meta_description: page.metaDescription,
       })),
-      ...(!unique.has('home')
+      ...(!deskMirrorOnly && !unique.has('home')
         ? [
             {
               doctype: 'Web Page',
@@ -312,15 +455,17 @@ export class BenchClient {
       });
       const imported = await this.bench(['--site', siteName, 'import-doc', docJsonPath]);
       this.assertOk(imported, `Publishing native Frappe pages for ${siteName}`);
-      if (publishedFlag === 1) {
+      if (deskMirrorOnly) {
         await this.bench([
           '--site',
           siteName,
           'execute',
           'frappe.db.set_single_value',
           '--args',
-          JSON.stringify(['Website Settings', 'home_page', 'home']),
+          JSON.stringify(['Website Settings', 'home_page', 'login']),
         ]).catch(() => undefined);
+      } else {
+        await this.syncWebsiteSettingsToFrappe(siteName, effectiveHomeSlug, publishedFlag, options);
       }
       await this.bench(['--site', siteName, 'clear-website-cache']).catch(() => undefined);
     } finally {
@@ -329,22 +474,21 @@ export class BenchClient {
 
     const writtenFiles: string[] = [];
     if (publishedFlag === 1) {
+      const homePage = pages.find((p) => p.slug === effectiveHomeSlug) ?? pages[0];
+      if (homePage) {
+        await writeFile(join(wwwPath, 'index.html'), homePage.html, { encoding: 'utf8', mode: 0o644 });
+        writtenFiles.push('index.html');
+      }
       for (const page of pages) {
-        if (page.slug === 'home') {
-          await writeFile(join(wwwPath, 'index.html'), page.html, { encoding: 'utf8', mode: 0o644 });
-          await writeFile(join(wwwPath, 'home.html'), page.html, { encoding: 'utf8', mode: 0o644 });
-          writtenFiles.push('index.html', 'home.html');
-        } else {
-          const filename = `${page.slug}.html`;
-          await writeFile(join(wwwPath, filename), page.html, { encoding: 'utf8', mode: 0o644 });
-          writtenFiles.push(filename);
-        }
+        const filename = `${page.slug}.html`;
+        await writeFile(join(wwwPath, filename), page.html, { encoding: 'utf8', mode: 0o644 });
+        writtenFiles.push(filename);
       }
     }
 
-    for (const filename of [...new Set([...previous.files, ...previous.pendingDelete])]) {
+    for (const filename of [...new Set([...previous.files, ...previous.pendingDelete, ...(deskMirrorOnly ? ['index.html', 'home.html'] : [])])]) {
       if (!writtenFiles.includes(filename)) {
-        await rm(join(wwwPath, filename), { force: true });
+        await rm(join(wwwPath, filename), { force: true }).catch(() => undefined);
       }
     }
     await this.atomicWrite(

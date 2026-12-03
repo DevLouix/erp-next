@@ -1,5 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { newWebsiteBlock, normalizeWebsitePages } from '../../shared/templates.js';
+import {
+  newWebsiteBlock,
+  normalizeWebsitePages,
+  resolveHomePageSlug,
+} from '../../shared/templates.js';
 import type { Instance, ProvisioningJob, SiteBackupPart, WebsitePage } from '../../shared/types.js';
 import { decryptCredential } from '../core/crypto.js';
 import { renderFrappeWebsitePage } from '../websites/renderer.js';
@@ -96,6 +100,7 @@ export class ProvisionInstanceHandler implements JobHandler {
 
     await ctx.uow.instances.update(instance.id, { status: 'configuring', errorMessage: null });
     await ctx.bench.setHostname(instance.siteName, instance.hostname);
+    await ctx.bench.ensureErpAdminLanding(instance.siteName).catch(() => undefined);
     if (instance.hostname !== instance.siteName) {
       await ctx.bench.addDomain(instance.siteName, instance.hostname).catch(() => undefined);
     }
@@ -476,22 +481,33 @@ export class WebsiteProvisionHandler implements JobHandler {
     if (ctx.bench) {
       const adminPassword = await resolveAdminPassword(instance, ctx);
       await ctx.bench.ensureWebsiteSite(website.siteName, website.hostname, adminPassword);
-      // Pre-seed template pages to both the website site and primary ERP site
+      // Pre-seed template pages to the dedicated website site; keep ERP site as Desk mirror only
       const normalizedPages = normalizeWebsitePages(website.pages);
+      const homeSlug = resolveHomePageSlug(normalizedPages, website.siteSettings?.homePageSlug);
       const renderedPages = normalizedPages.map((page) =>
         renderFrappeWebsitePage(website, page, website.customDomain ?? website.hostname),
       );
       const isPublished = website.status === 'published';
       await ctx.bench
-        .publishWebsite(website.siteName, renderedPages, { published: isPublished })
+        .publishWebsite(website.siteName, renderedPages, {
+          published: isPublished,
+          homePageSlug: homeSlug,
+          siteSettings: website.siteSettings,
+          redirects: website.redirects,
+          websiteTitle: website.title,
+          tagline: website.tagline,
+        })
         .catch((err) => {
           console.warn(`Could not seed initial pages to ${website.siteName}:`, err);
         });
       if (instance.siteName && instance.siteName !== website.siteName) {
         await ctx.bench
-          .publishWebsite(instance.siteName, renderedPages, { published: isPublished })
+          .publishWebsite(instance.siteName, renderedPages, {
+            published: false,
+            deskMirrorOnly: true,
+          })
           .catch((err) => {
-            console.warn(`Could not seed initial pages to ERP site ${instance.siteName}:`, err);
+            console.warn(`Could not seed Desk mirror pages to ERP site ${instance.siteName}:`, err);
           });
       }
       if (ctx.health) {
@@ -527,19 +543,32 @@ export class WebsitePublishHandler implements JobHandler {
         await ctx.bench.ensureWebsiteSite(website.siteName, website.hostname, adminPassword);
       }
       const normalizedPages = normalizeWebsitePages(website.pages);
+      const homeSlug = resolveHomePageSlug(normalizedPages, website.siteSettings?.homePageSlug);
       const renderedPages = normalizedPages.map((page) =>
         renderFrappeWebsitePage(website, page, website.customDomain ?? website.hostname),
       );
-      // Publish to website site
-      await ctx.bench.publishWebsite(website.siteName, renderedPages, { published: true });
-      // Also sync pages directly to the ERPNext instance site so they appear in Desk Web Pages
+      // Publish live storefront to dedicated website site
+      await ctx.bench.publishWebsite(website.siteName, renderedPages, {
+        published: true,
+        homePageSlug: homeSlug,
+        siteSettings: website.siteSettings,
+        redirects: website.redirects,
+        websiteTitle: website.title,
+        tagline: website.tagline,
+      });
+      // Mirror pages into ERPNext Desk Web Pages strictly without taking over ERP root /
       if (instance.siteName && instance.siteName !== website.siteName) {
-        await ctx.bench.publishWebsite(instance.siteName, renderedPages, { published: true }).catch((err) => {
-          console.warn(`Note: Could not sync Web Pages to ERP instance ${instance.siteName}:`, err);
-        });
+        await ctx.bench
+          .publishWebsite(instance.siteName, renderedPages, {
+            published: false,
+            deskMirrorOnly: true,
+          })
+          .catch((err) => {
+            console.warn(`Note: Could not sync Web Pages to ERP instance ${instance.siteName}:`, err);
+          });
       }
       if (ctx.health && renderedPages.length > 0) {
-        await ctx.health.waitForWebsitePage(website.hostname, renderedPages[0]!.slug);
+        await ctx.health.waitForWebsitePage(website.hostname, homeSlug);
       }
     } else {
       await ctx.sleep(650);
@@ -696,16 +725,37 @@ export class WebsiteSyncHandler implements JobHandler {
       if (await ctx.isCancelled(job.id)) return;
 
       if (importedCount > 0) {
-        await ctx.uow.websites.update(website.id, { pages: mergedPages });
+        const reconciledHome = resolveHomePageSlug(mergedPages, website.siteSettings?.homePageSlug);
+        const nextSiteSettings =
+          website.siteSettings && website.siteSettings.homePageSlug !== reconciledHome
+            ? { ...website.siteSettings, homePageSlug: reconciledHome }
+            : website.siteSettings;
+        await ctx.uow.websites.update(website.id, {
+          pages: mergedPages,
+          ...(nextSiteSettings ? { siteSettings: nextSiteSettings } : {}),
+        });
       }
 
+      const effectiveWebsite = { ...website, pages: mergedPages };
+      const homeSlug = resolveHomePageSlug(mergedPages, effectiveWebsite.siteSettings?.homePageSlug);
       const renderedPages = mergedPages.map((page) =>
-        renderFrappeWebsitePage(website, page, website.customDomain ?? website.hostname),
+        renderFrappeWebsitePage(
+          effectiveWebsite,
+          page,
+          effectiveWebsite.customDomain ?? effectiveWebsite.hostname,
+        ),
       );
       const isPublished = website.status === 'published';
       if (website.siteName && (await ctx.bench.hasSite(website.siteName))) {
         await ctx.bench
-          .publishWebsite(website.siteName, renderedPages, { published: isPublished })
+          .publishWebsite(website.siteName, renderedPages, {
+            published: isPublished,
+            homePageSlug: homeSlug,
+            siteSettings: effectiveWebsite.siteSettings,
+            redirects: effectiveWebsite.redirects,
+            websiteTitle: effectiveWebsite.title,
+            tagline: effectiveWebsite.tagline,
+          })
           .catch((err) => {
             console.warn(`Note: Could not push synced pages to ${website.siteName}:`, err);
           });
@@ -716,7 +766,10 @@ export class WebsiteSyncHandler implements JobHandler {
         (await ctx.bench.hasSite(instance.siteName))
       ) {
         await ctx.bench
-          .publishWebsite(instance.siteName, renderedPages, { published: isPublished })
+          .publishWebsite(instance.siteName, renderedPages, {
+            published: false,
+            deskMirrorOnly: true,
+          })
           .catch((err) => {
             console.warn(`Note: Could not push synced pages to ${instance.siteName}:`, err);
           });

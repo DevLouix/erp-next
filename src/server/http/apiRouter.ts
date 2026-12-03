@@ -30,7 +30,7 @@ import type { BackupService } from '../services/backupService.js';
 import type { InstanceService } from '../services/instanceService.js';
 import type { WebhookService } from '../services/webhookService.js';
 import type { WebsiteService } from '../services/websiteService.js';
-import { normalizeWebsitePages } from '../../shared/templates.js';
+import { normalizeWebsitePages, resolveHomePageSlug } from '../../shared/templates.js';
 import { renderWebsitePage } from '../websites/renderer.js';
 
 export interface RuntimeCapabilities {
@@ -83,9 +83,11 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
   const router = Router();
   router.use(express.json({ limit: '2mb' }));
 
-  // CSRF Origin validation for cookie/browser-initiated mutations
+  // CSRF Origin validation for cookie/browser-initiated mutations (public website inquiries exempt so custom domains can submit)
   router.use((req: Request, _res: Response, next: NextFunction) => {
-    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+    const isPublicInquiry =
+      req.method === 'POST' && /^\/public\/websites\/[^/]+\/inquiries$/.test(req.path);
+    if (!isPublicInquiry && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
       if (!isAllowedMutationOrigin(req, deps.publicBaseUrl)) {
         next(new ForbiddenError('Cross-origin mutation request rejected'));
         return;
@@ -121,36 +123,33 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
   router.get(
     '/health',
     wrap(async (_req, res) => {
+      let workerRunning = false;
+      let queueDepth = 0;
+      let registeredHandlers: string[] = [];
       try {
-        const jobs = await deps.uow.jobs.listAll();
-        res.json({
-          status: 'ok',
-          workerRunning: deps.worker.isRunning(),
-          registeredHandlers: deps.worker.registry.listRegisteredTypes(),
-          queueDepth: jobs.filter((j) => j.status === 'queued').length,
-          capabilities: deps.capabilities ?? {
-            persistenceMode: 'memory',
-            provisioningMode: 'simulated',
-            ingressMode: 'disabled',
-            authMode: 'operator-session',
-          },
-          timestamp: new Date().toISOString(),
-        });
-      } catch (err) {
-        res.status(503).json({
-          status: 'degraded',
-          workerRunning: deps.worker.isRunning(),
-          registeredHandlers: deps.worker.registry.listRegisteredTypes(),
-          error: err instanceof Error ? err.message : String(err),
-          capabilities: deps.capabilities ?? {
-            persistenceMode: 'memory',
-            provisioningMode: 'simulated',
-            ingressMode: 'disabled',
-            authMode: 'operator-session',
-          },
-          timestamp: new Date().toISOString(),
-        });
+        workerRunning = deps.worker.isRunning();
+        registeredHandlers = deps.worker.registry.listRegisteredTypes();
+        const jobs = await Promise.race([
+          deps.uow.jobs.listAll(),
+          new Promise<any[]>((_, reject) => setTimeout(() => reject(new Error('timeout')), 2000)),
+        ]).catch(() => []);
+        queueDepth = jobs.filter((j: any) => j.status === 'queued').length;
+      } catch {
+        // Non-blocking fallback during DB startup
       }
+      res.json({
+        status: 'ok',
+        workerRunning,
+        registeredHandlers,
+        queueDepth,
+        capabilities: deps.capabilities ?? {
+          persistenceMode: 'memory',
+          provisioningMode: 'simulated',
+          ingressMode: 'disabled',
+          authMode: 'operator-session',
+        },
+        timestamp: new Date().toISOString(),
+      });
     }),
   );
 
@@ -569,6 +568,14 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
   );
 
   // ── Websites ────────────────────────────────────────────────────────────────
+  router.post(
+    '/public/websites/:id/inquiries',
+    wrap(async (req, res) => {
+      const result = await deps.websiteService.submitPublicInquiry(req.params.id, req.body ?? {});
+      res.status(201).json(result);
+    }),
+  );
+
   router.get(
     '/websites',
     wrap(async (req, res) => {
@@ -584,10 +591,11 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
       const actor = await resolveActor(req);
       const website = await deps.websiteService.getFor(actor, req.params.id);
       const pages = normalizeWebsitePages(website.pages);
-      const slug = typeof req.query.slug === 'string' ? req.query.slug : 'home';
+      const homeSlug = resolveHomePageSlug(pages, website.siteSettings?.homePageSlug);
+      const slug = typeof req.query.slug === 'string' && req.query.slug ? req.query.slug : homeSlug;
       const page =
         pages.find((p) => p.slug === slug) ??
-        pages.find((p) => p.slug === 'home') ??
+        pages.find((p) => p.slug === homeSlug) ??
         pages[0];
       if (!page) throw new NotFoundError('Website page not found');
       const html = renderWebsitePage(
@@ -608,9 +616,10 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
       const actor = await resolveActor(req);
       const website = await deps.websiteService.getFor(actor, req.params.id);
       const pages = normalizeWebsitePages(website.pages);
+      const homeSlug = resolveHomePageSlug(pages, website.siteSettings?.homePageSlug);
       const page =
         pages.find((p) => p.slug === req.params.slug) ??
-        pages.find((p) => p.slug === 'home') ??
+        pages.find((p) => p.slug === homeSlug) ??
         pages[0];
       if (!page) throw new NotFoundError('Website page not found');
       const html = renderWebsitePage(
@@ -675,6 +684,22 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
         actor,
         req.params.id,
         pages,
+        expectedVersion,
+      );
+      res.json({ website });
+    }),
+  );
+
+  router.put(
+    '/websites/:id/redirects',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const { expectedVersion } = versionBody.parse(req.body ?? {});
+      const redirects = (req.body as { redirects?: unknown })?.redirects;
+      const website = await deps.websiteService.updateRedirects(
+        actor,
+        req.params.id,
+        redirects,
         expectedVersion,
       );
       res.json({ website });

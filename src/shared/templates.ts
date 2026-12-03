@@ -1,4 +1,16 @@
-import type { WebsiteBlock, WebsiteBlockType, WebsitePage, WebsiteTemplateId } from './types.js';
+import type {
+  WebsiteBlock,
+  WebsiteBlockType,
+  WebsiteFontPairing,
+  WebsiteHeaderStyle,
+  WebsiteNavLink,
+  WebsitePage,
+  WebsiteRedirectRule,
+  WebsiteSiteSettings,
+  WebsiteTemplateId,
+  WebsiteThemePreset,
+  WebsiteTrailingSlashMode,
+} from './types.js';
 
 export interface WebsiteTemplateMeta {
   id: WebsiteTemplateId;
@@ -381,4 +393,144 @@ export function normalizeWebsitePages(rawPages: unknown): WebsitePage[] {
     };
   });
 }
+
+const THEME_SET = new Set<WebsiteThemePreset>([
+  'editorial-light',
+  'executive-slate',
+  'warm-stone',
+  'high-contrast',
+]);
+const FONT_SET = new Set<WebsiteFontPairing>([
+  'jakarta-dm',
+  'playfair-source',
+  'manrope-mono',
+  'bricolage-public',
+]);
+const HEADER_SET = new Set<WebsiteHeaderStyle>(['sticky', 'minimal', 'static']);
+const SLASH_SET = new Set<WebsiteTrailingSlashMode>(['ignore', 'strip', 'append']);
+
+export function defaultWebsiteSiteSettings(
+  websiteTitle = '',
+  tagline = '',
+): WebsiteSiteSettings {
+  return {
+    homePageSlug: 'home',
+    themePreset: 'editorial-light',
+    fontPairing: 'jakarta-dm',
+    headerStyle: 'sticky',
+    showHeaderCta: true,
+    headerCtaLabel: 'Contact us',
+    headerCtaHref: '/contact',
+    customNavLinks: [],
+    footerText: websiteTitle ? `${websiteTitle}${tagline ? ` · ${tagline}` : ''}` : '',
+    footerLinks: [],
+    faviconUrl: '',
+    ogImageUrl: '',
+    searchEngineIndexing: true,
+    trailingSlashMode: 'ignore',
+    announcementEnabled: false,
+    announcementText: '',
+    announcementHref: '',
+    analyticsId: '',
+    customCss: '',
+  };
+}
+
+function normalizeNavLinks(raw: unknown): WebsiteNavLink[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((entry) => {
+      const rec = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : {};
+      const label = typeof rec.label === 'string' ? rec.label.trim() : '';
+      const href = typeof rec.href === 'string' ? rec.href.trim() : '';
+      if (!label || !href) return null;
+      return {
+        label: label.slice(0, 48),
+        href: href.slice(0, 512),
+        ...(rec.external ? { external: true } : {}),
+      };
+    })
+    .filter((v): v is WebsiteNavLink => v !== null)
+    .slice(0, 12);
+}
+
+export function normalizeWebsiteSiteSettings(
+  raw: unknown,
+  fallbackTitle = '',
+  fallbackTagline = '',
+): WebsiteSiteSettings {
+  const defaults = defaultWebsiteSiteSettings(fallbackTitle, fallbackTagline);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return defaults;
+  }
+  const rec = raw as Record<string, unknown>;
+  const homeSlug =
+    typeof rec.homePageSlug === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(rec.homePageSlug.trim())
+      ? rec.homePageSlug.trim()
+      : defaults.homePageSlug;
+
+  return {
+    homePageSlug: homeSlug,
+    themePreset: THEME_SET.has(rec.themePreset as WebsiteThemePreset)
+      ? (rec.themePreset as WebsiteThemePreset)
+      : defaults.themePreset,
+    fontPairing: FONT_SET.has(rec.fontPairing as WebsiteFontPairing)
+      ? (rec.fontPairing as WebsiteFontPairing)
+      : defaults.fontPairing,
+    headerStyle: HEADER_SET.has(rec.headerStyle as WebsiteHeaderStyle)
+      ? (rec.headerStyle as WebsiteHeaderStyle)
+      : defaults.headerStyle,
+    showHeaderCta:
+      typeof rec.showHeaderCta === 'boolean' ? rec.showHeaderCta : defaults.showHeaderCta,
+    headerCtaLabel:
+      typeof rec.headerCtaLabel === 'string' ? rec.headerCtaLabel : defaults.headerCtaLabel,
+    headerCtaHref:
+      typeof rec.headerCtaHref === 'string' ? rec.headerCtaHref : defaults.headerCtaHref,
+    customNavLinks: normalizeNavLinks(rec.customNavLinks),
+    footerText: typeof rec.footerText === 'string' ? rec.footerText : defaults.footerText,
+    footerLinks: normalizeNavLinks(rec.footerLinks),
+    faviconUrl: typeof rec.faviconUrl === 'string' ? rec.faviconUrl : '',
+    ogImageUrl: typeof rec.ogImageUrl === 'string' ? rec.ogImageUrl : '',
+    searchEngineIndexing:
+      typeof rec.searchEngineIndexing === 'boolean' ? rec.searchEngineIndexing : true,
+    trailingSlashMode: SLASH_SET.has(rec.trailingSlashMode as WebsiteTrailingSlashMode)
+      ? (rec.trailingSlashMode as WebsiteTrailingSlashMode)
+      : defaults.trailingSlashMode,
+    announcementEnabled: Boolean(rec.announcementEnabled),
+    announcementText: typeof rec.announcementText === 'string' ? rec.announcementText : '',
+    announcementHref: typeof rec.announcementHref === 'string' ? rec.announcementHref : '',
+    analyticsId: typeof rec.analyticsId === 'string' ? rec.analyticsId : '',
+    customCss: typeof rec.customCss === 'string' ? rec.customCss : '',
+  };
+}
+
+export function normalizeWebsiteRedirects(raw: unknown): WebsiteRedirectRule[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((entry, idx) => {
+      const rec = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : {};
+      const sourceRaw = typeof rec.sourcePath === 'string' ? rec.sourcePath.trim() : '';
+      const targetRaw = typeof rec.targetUrl === 'string' ? rec.targetUrl.trim() : '';
+      if (!sourceRaw || !targetRaw) return null;
+      const sourcePath = sourceRaw.startsWith('/') ? sourceRaw.toLowerCase() : `/${sourceRaw.toLowerCase()}`;
+      return {
+        id: typeof rec.id === 'string' && rec.id ? rec.id : `redir_${idx}`,
+        sourcePath,
+        targetUrl: targetRaw,
+        statusCode: (rec.statusCode === 302 ? 302 : 301) as 301 | 302,
+        enabled: typeof rec.enabled === 'boolean' ? rec.enabled : true,
+        preserveQuery: typeof rec.preserveQuery === 'boolean' ? rec.preserveQuery : true,
+      };
+    })
+    .filter((r): r is WebsiteRedirectRule => r !== null);
+}
+
+export function resolveHomePageSlug(pages: WebsitePage[], configuredSlug?: string): string {
+  if (configuredSlug && pages.some((p) => p.slug === configuredSlug)) {
+    return configuredSlug;
+  }
+  if (pages.some((p) => p.slug === 'home')) return 'home';
+  return pages[0]?.slug ?? 'home';
+}
+
 

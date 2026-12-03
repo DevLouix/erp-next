@@ -103,6 +103,10 @@ async function startServer(): Promise<void> {
   const app = express();
   app.set('trust proxy', 1);
 
+  app.get('/health', (_req, res) => {
+    res.status(200).json({ status: 'ok', timestamp: new Date().toISOString() });
+  });
+
   let resolveSessionUser: ((req: express.Request) => Promise<import('./src/shared/types.js').User | null>) | undefined;
   if (config.authMode === 'truemoi-oauth') {
     const auth = createTruemoiAuthRouter(config, uow);
@@ -134,6 +138,7 @@ async function startServer(): Promise<void> {
     createPublicWebsiteRouter({
       uow,
       resolveSessionUser,
+      websiteService,
     }),
   );
 

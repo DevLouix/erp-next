@@ -100,6 +100,8 @@ model Website {
   logoUrl                      String   @default("") @map("logo_url")
   status                       String   @default("draft")
   pages                        Json     @default("[]")
+  siteSettings                 Json     @default("{}") @map("site_settings")
+  redirects                    Json     @default("[]")
   customDomain                 String?  @unique @map("custom_domain")
   customDomainVerificationToken String? @map("custom_domain_verification_token")
   customDomainStatus           String?  @map("custom_domain_status")

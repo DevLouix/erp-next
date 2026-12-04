@@ -905,6 +905,7 @@ export default function App() {
           {route === 'workspaces' && selectedInstanceId && (
             <WorkspaceDetailPage
               instanceId={selectedInstanceId}
+              instances={instances}
               onBack={() => navigate('workspaces', null)}
               onOpenWebsiteBuilder={(instId) => {
                 setWebsiteInstanceId(instId);
@@ -951,7 +952,9 @@ export default function App() {
             />
           )}
 
-          {route === 'backups' && currentUser && <BackupsPage currentUser={currentUser} />}
+          {route === 'backups' && currentUser && (
+            <BackupsPage currentUser={currentUser} instances={instances} websites={websites} />
+          )}
 
           {route === 'architecture' && currentUser && (
             <ArchitecturePage currentUser={currentUser} />

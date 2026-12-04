@@ -8,6 +8,7 @@ import { ZodError, z } from 'zod';
 import type { ArchitectureOverview, AuthStatusResponse, User } from '../../shared/types.js';
 import {
   confirmSiteSchema,
+  copyStorageFileSchema,
   createInstanceSchema,
   createWebsiteSchema,
   domainBodySchema,
@@ -923,6 +924,19 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
     }),
   );
 
+  router.post(
+    '/storage/files/:id/copy',
+    wrap(async (req, res) => {
+      if (!deps.storageService) {
+        throw new AppError('Platform storage service is not enabled', 503, 'STORAGE_UNAVAILABLE');
+      }
+      const actor = await resolveActor(req);
+      const body = copyStorageFileSchema.parse(req.body ?? {});
+      const file = await deps.storageService.copyToWorkspace(actor, req.params.id, body);
+      res.status(201).json({ file });
+    }),
+  );
+
   router.get(
     '/instances/:id/frappe-files',
     wrap(async (req, res) => {
@@ -932,6 +946,90 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
       const actor = await resolveActor(req);
       const data = await deps.storageService.listFrappeSiteFiles(actor, req.params.id);
       res.json(data);
+    }),
+  );
+
+  // ── Per-Scope Portable Exports (RBAC-enforced for every workspace owner) ──
+  router.get(
+    '/exports/workspace/:id',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const format = typeof req.query.format === 'string' ? req.query.format : 'bundle';
+      const bundle = await deps.backupService.exportWorkspaceBundle(
+        actor,
+        req.params.id,
+        deps.storageService,
+      );
+      if (format === 'frappe') {
+        const site = await deps.websiteService.getForInstance(actor, req.params.id);
+        if (!site) {
+          throw new ValidationError('Attach a website to export Frappe Web Page documents');
+        }
+        const frappeBundle = await deps.backupService.exportWebsiteForFrappe(actor, site.id);
+        const dlName = `${bundle.workspace.siteName}.frappe-webpages.json`.replace(/["\r\n]/g, '_');
+        res.setHeader('Content-Type', 'application/json');
+        res.setHeader('Content-Disposition', `attachment; filename="${dlName}"`);
+        res.send(JSON.stringify(frappeBundle, null, 2));
+        return;
+      }
+      const dlName = `${bundle.workspace.siteName}.workspace-export.json`.replace(/["\r\n]/g, '_');
+      res.setHeader('Content-Type', 'application/json');
+      res.setHeader('Content-Disposition', `attachment; filename="${dlName}"`);
+      res.send(JSON.stringify(bundle, null, 2));
+    }),
+  );
+
+  router.get(
+    '/exports/website/:id',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const format = typeof req.query.format === 'string' ? req.query.format : 'bundle';
+      if (format === 'frappe') {
+        const frappeBundle = await deps.backupService.exportWebsiteForFrappe(actor, req.params.id);
+        const dlName = `${frappeBundle.sourceSiteName}.frappe-webpages.json`.replace(/["\r\n]/g, '_');
+        res.setHeader('Content-Type', 'application/json');
+        res.setHeader('Content-Disposition', `attachment; filename="${dlName}"`);
+        res.send(JSON.stringify(frappeBundle, null, 2));
+        return;
+      }
+      const bundle = await deps.backupService.exportWebsiteBundle(actor, req.params.id);
+      const dlName = `${bundle.source.siteName}.website-export.json`.replace(/["\r\n]/g, '_');
+      res.setHeader('Content-Type', 'application/json');
+      res.setHeader('Content-Disposition', `attachment; filename="${dlName}"`);
+      res.send(JSON.stringify(bundle, null, 2));
+    }),
+  );
+
+  router.get(
+    '/exports/storage',
+    wrap(async (req, res) => {
+      if (!deps.storageService) {
+        throw new AppError('Platform storage service is not enabled', 503, 'STORAGE_UNAVAILABLE');
+      }
+      const actor = await resolveActor(req);
+      const scope =
+        typeof req.query.scope === 'string' && req.query.scope
+          ? z.enum(STORAGE_SCOPES).parse(req.query.scope)
+          : undefined;
+      const instanceId =
+        typeof req.query.instanceId === 'string' && req.query.instanceId
+          ? req.query.instanceId
+          : undefined;
+      const websiteId =
+        typeof req.query.websiteId === 'string' && req.query.websiteId
+          ? req.query.websiteId
+          : undefined;
+
+      const manifest = await deps.storageService.exportScopedCatalog(actor, {
+        scope,
+        instanceId,
+        websiteId,
+      });
+      const label = instanceId || websiteId || scope || 'visible';
+      const dlName = `storage-manifest-${label}.json`.replace(/[^a-zA-Z0-9._-]/g, '_');
+      res.setHeader('Content-Type', 'application/json');
+      res.setHeader('Content-Disposition', `attachment; filename="${dlName}"`);
+      res.send(JSON.stringify(manifest, null, 2));
     }),
   );
 
@@ -1070,6 +1168,15 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
         redirects,
         expectedVersion,
       );
+      res.json({ website });
+    }),
+  );
+
+  router.post(
+    '/websites/:id/import',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const website = await deps.websiteService.importBundle(actor, req.params.id, req.body ?? {});
       res.json({ website });
     }),
   );

@@ -12,6 +12,7 @@ import {
 } from '@aws-sdk/client-s3';
 import type {
   FrappeSiteFileEntry,
+  ScopedStorageExport,
   SiteBackupSettings,
   StorageBackendKind,
   StorageFolder,
@@ -21,6 +22,7 @@ import type {
   StorageVisibility,
   User,
 } from '../../shared/types.js';
+import { BACKUP_SCHEMA_VERSION } from '../../shared/types.js';
 import { decryptCredential } from '../core/crypto.js';
 import { ForbiddenError, NotFoundError, ValidationError } from '../core/errors.js';
 import type { DomainEventBus } from '../core/eventBus.js';
@@ -637,6 +639,102 @@ export class StorageService {
     });
 
     return updated;
+  }
+
+  async copyToWorkspace(
+    actor: User,
+    sourceId: string,
+    options: {
+      targetInstanceId: string;
+      visibility?: StorageVisibility;
+      folder?: StorageFolder;
+      syncToFrappe?: boolean;
+    },
+  ): Promise<StorageObject> {
+    const source = await this.getFor(actor, sourceId);
+    const targetInstance = await this.instances.getFor(actor, options.targetInstanceId);
+    const { buffer } = await this.readFileBuffer(source.id);
+
+    const copied = await this.uploadFile(actor, {
+      originalName: source.originalName,
+      buffer,
+      scope: 'workspace',
+      instanceId: targetInstance.id,
+      visibility: options.visibility ?? source.visibility,
+      folder: options.folder ?? source.folder,
+      syncToFrappe: options.syncToFrappe && targetInstance.status === 'ready',
+    });
+
+    await this.eventBus.emit({
+      type: 'storage.copied',
+      module: 'storage',
+      actorUserId: actor.id,
+      targetType: 'storage_object',
+      targetId: copied.id,
+      summary: `Reused ${source.filename} into ${targetInstance.companyName}`,
+      metadata: {
+        sourceFileId: source.id,
+        targetInstanceId: targetInstance.id,
+        visibility: copied.visibility,
+      },
+    });
+
+    return copied;
+  }
+
+  async exportScopedCatalog(
+    actor: User,
+    filters?: { scope?: StorageScope; instanceId?: string; websiteId?: string },
+  ): Promise<ScopedStorageExport> {
+    if (filters?.instanceId) {
+      await this.instances.getFor(actor, filters.instanceId);
+    }
+    if (filters?.websiteId) {
+      const site = await this.uow.websites.findById(filters.websiteId);
+      if (!site) throw new NotFoundError('Website not found');
+      await this.instances.getFor(actor, site.instanceId);
+    }
+    const items = await this.listVisible(actor, filters);
+    const totalBytes = items.reduce((acc, f) => acc + f.sizeBytes, 0);
+
+    await this.eventBus.emit({
+      type: 'export.generated',
+      module: 'storage',
+      actorUserId: actor.id,
+      targetType: 'storage_scope',
+      targetId: filters?.instanceId ?? filters?.websiteId ?? filters?.scope ?? 'all',
+      summary: `Exported storage manifest (${items.length} file(s))`,
+      metadata: { count: items.length, scope: filters?.scope ?? 'all' },
+    });
+
+    return {
+      app: 'erp-next-platform',
+      scope: 'storage',
+      schemaVersion: BACKUP_SCHEMA_VERSION,
+      exportedAt: new Date().toISOString(),
+      filter: {
+        ...(filters?.scope ? { scope: filters.scope } : {}),
+        ...(filters?.instanceId ? { instanceId: filters.instanceId } : {}),
+        ...(filters?.websiteId ? { websiteId: filters.websiteId } : {}),
+      },
+      totalObjects: items.length,
+      totalBytes,
+      files: items.map((f) => ({
+        id: f.id,
+        scope: f.scope,
+        folder: f.folder,
+        visibility: f.visibility,
+        filename: f.filename,
+        originalName: f.originalName,
+        mimeType: f.mimeType,
+        sizeBytes: f.sizeBytes,
+        sha256: f.sha256,
+        publicUrl: f.publicUrl,
+        downloadUrl: f.downloadUrl,
+        frappeFileUrl: f.frappeFileUrl,
+        createdAt: f.createdAt,
+      })),
+    };
   }
 
   async deleteFile(actor: User, id: string): Promise<void> {

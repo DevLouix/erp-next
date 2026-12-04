@@ -10,6 +10,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  FileJson,
   FileText,
   FolderOpen,
   Globe,
@@ -19,6 +20,7 @@ import {
   PackagePlus,
   RefreshCw,
   RotateCcw,
+  Share2,
   StopCircle,
   Trash2,
   Upload,
@@ -46,6 +48,7 @@ import { StatusText } from '../components/StatusText.js';
 
 interface WorkspaceDetailPageProps {
   instanceId: string;
+  instances?: Instance[];
   onBack: () => void;
   onOpenWebsiteBuilder: (instanceId: string) => void;
   onDeleted: () => void;
@@ -57,6 +60,7 @@ const LIFECYCLE_STEPS = ['queued', 'provisioning', 'installing', 'configuring', 
 
 export function WorkspaceDetailPage({
   instanceId,
+  instances = [],
   onBack,
   onOpenWebsiteBuilder,
   onDeleted,
@@ -89,6 +93,8 @@ export function WorkspaceDetailPage({
   const [fileUploadFolder, setFileUploadFolder] = useState<StorageFolder>('documents');
   const [fileUploadVisibility, setFileUploadVisibility] = useState<StorageVisibility>('private');
   const [fileUploading, setFileUploading] = useState(false);
+  const [reuseFileId, setReuseFileId] = useState<string | null>(null);
+  const [reuseTargetId, setReuseTargetId] = useState<string>('');
 
   const loadStorageFiles = useCallback(async () => {
     try {
@@ -188,6 +194,7 @@ export function WorkspaceDetailPage({
     100,
     Math.round((instance.resources.storageUsedGb / instance.resources.storageQuotaGb) * 100),
   );
+  const siblingInstances = instances.filter((i) => i.id !== instance.id);
 
   return (
     <div className="space-y-6">
@@ -413,6 +420,76 @@ export function WorkspaceDetailPage({
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 Renaming updates the control plane label only; the Frappe site name ({instance.siteName}) remains immutable to preserve database integrity.
               </p>
+            </div>
+
+            {/* Scoped Data Export & Frappe Migration */}
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-4">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Portable Scope Export &amp; Frappe Reuse
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Export this workspace&apos;s non-secret configuration, website blocks, and file manifest to reuse inside another workspace or external Frappe Bench site.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    void api.downloadFile(
+                      `/api/exports/workspace/${encodeURIComponent(instance.id)}`,
+                      `${instance.siteName}-workspace-bundle.json`,
+                    )
+                  }
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 dark:text-slate-100 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 whitespace-nowrap"
+                >
+                  <FileJson className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                  Export Workspace Package (.json)
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void api.downloadFile(
+                      `/api/exports/storage?scope=workspace&instanceId=${encodeURIComponent(instance.id)}`,
+                      `${instance.siteName}-storage-manifest.json`,
+                    )
+                  }
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Storage Catalog (.json)
+                </button>
+                {website && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void api.downloadFile(
+                          `/api/exports/website/${encodeURIComponent(website.id)}`,
+                          `${website.slug}-website-bundle.json`,
+                        )
+                      }
+                      className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                    >
+                      <Globe className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                      Website Bundle (.json)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void api.downloadFile(
+                          `/api/exports/website/${encodeURIComponent(website.id)}?format=frappe`,
+                          `${website.slug}.frappe-docs.json`,
+                        )
+                      }
+                      className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 rounded-lg hover:bg-emerald-50 dark:hover:bg-emerald-950/30 whitespace-nowrap"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Frappe Doc Bundle (.json)
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
 
             {/* Job Execution History */}
@@ -793,6 +870,25 @@ export function WorkspaceDetailPage({
                         </button>
                       )}
 
+                      {siblingInstances.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (reuseFileId === f.id) {
+                              setReuseFileId(null);
+                            } else {
+                              setReuseFileId(f.id);
+                              setReuseTargetId(siblingInstances[0]!.id);
+                            }
+                          }}
+                          className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                          title="Copy file into another workspace"
+                        >
+                          <Share2 className="w-3 h-3" />
+                          Reuse
+                        </button>
+                      )}
+
                       <button
                         type="button"
                         onClick={() => void api.downloadFile(f.downloadUrl, f.filename)}
@@ -816,6 +912,37 @@ export function WorkspaceDetailPage({
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     </div>
+
+                    {reuseFileId === f.id && siblingInstances.length > 0 && (
+                      <div className="w-full pt-2.5 mt-1 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-2">
+                        <span className="text-[11px] text-slate-500">Copy to workspace:</span>
+                        <select
+                          value={reuseTargetId || siblingInstances[0]!.id}
+                          onChange={(e) => setReuseTargetId(e.target.value)}
+                          className="min-h-[34px] px-2.5 py-1 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md"
+                        >
+                          {siblingInstances.map((sib) => (
+                            <option key={sib.id} value={sib.id}>
+                              {sib.companyName} ({sib.siteName})
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const target = reuseTargetId || siblingInstances[0]!.id;
+                            setReuseFileId(null);
+                            void runAction(async () => {
+                              await api.copyStorageFile(f.id, { targetInstanceId: target });
+                              await loadStorageFiles();
+                            }, `Copied ${f.filename} to selected workspace.`);
+                          }}
+                          className="min-h-[34px] px-3 py-1 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-md"
+                        >
+                          Copy Now
+                        </button>
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>

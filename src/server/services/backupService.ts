@@ -2,19 +2,33 @@ import { randomBytes } from 'node:crypto';
 import type {
   BackupSnapshot,
   BackupSnapshotMeta,
+  FrappeImportDocBundle,
+  FrappeWebPageImportDoc,
   ImportSummary,
   PlatformSnapshot,
+  ScopedWebsiteExport,
+  ScopedWebsiteExportPayload,
+  ScopedWorkspaceExport,
   SiteBackup,
   SiteBackupSettings,
   User,
+  Website,
 } from '../../shared/types.js';
 import { BACKUP_SCHEMA_VERSION } from '../../shared/types.js';
+import {
+  normalizeWebsitePages,
+  normalizeWebsiteRedirects,
+  normalizeWebsiteSiteSettings,
+  resolveHomePageSlug,
+} from '../../shared/templates.js';
 import { siteBackupSettingsSchema } from '../../shared/validation.js';
 import { encryptCredential } from '../core/crypto.js';
 import { ForbiddenError, NotFoundError, ValidationError } from '../core/errors.js';
 import type { DomainEventBus } from '../core/eventBus.js';
 import type { EncryptedSiteBackupCredentials, UnitOfWork } from '../repositories/interfaces.js';
+import { renderFrappeWebsitePage } from '../websites/renderer.js';
 import type { InstanceService } from './instanceService.js';
+import type { StorageService } from './storageService.js';
 
 export class BackupService {
   private readonly uow: UnitOfWork;
@@ -234,6 +248,235 @@ export class BackupService {
           };
         })
         .filter((w): w is NonNullable<typeof w> => w !== null),
+    };
+  }
+
+  private toPortableWebsitePayload(website: Website): ScopedWebsiteExportPayload {
+    return {
+      templateId: website.templateId,
+      title: website.title,
+      tagline: website.tagline,
+      accentColor: website.accentColor,
+      logoUrl: website.logoUrl,
+      status: website.status,
+      pages: normalizeWebsitePages(website.pages),
+      siteSettings: normalizeWebsiteSiteSettings(
+        website.siteSettings,
+        website.title,
+        website.tagline,
+      ),
+      redirects: normalizeWebsiteRedirects(website.redirects),
+      customDomain: website.customDomain,
+      domainAliases: website.domainAliases.map((a) => a.domain),
+    };
+  }
+
+  private toFrappeWebPageDocs(website: Website): FrappeWebPageImportDoc[] {
+    const pages = normalizeWebsitePages(website.pages);
+    const settings = normalizeWebsiteSiteSettings(
+      website.siteSettings,
+      website.title,
+      website.tagline,
+    );
+    const homeSlug = resolveHomePageSlug(pages, settings.homePageSlug);
+    const host = website.customDomain || website.hostname;
+
+    return pages.map((page) => {
+      const rendered = renderFrappeWebsitePage(website, page, host);
+      return {
+        doctype: 'Web Page',
+        name: rendered.slug,
+        title: rendered.title,
+        route: rendered.slug === homeSlug ? 'home' : rendered.slug,
+        published: website.status === 'published' ? 1 : 0,
+        content_type: 'HTML',
+        main_section_html: rendered.html,
+        custom_css: rendered.css,
+        meta_title: rendered.metaTitle,
+        meta_description: rendered.metaDescription,
+      };
+    });
+  }
+
+  async exportWebsiteForFrappe(user: User, websiteId: string): Promise<FrappeImportDocBundle> {
+    const website = await this.uow.websites.findById(websiteId);
+    if (!website) throw new NotFoundError('Website not found');
+    const instance = await this.instances.getFor(user, website.instanceId);
+
+    const pages = normalizeWebsitePages(website.pages);
+    const settings = normalizeWebsiteSiteSettings(
+      website.siteSettings,
+      website.title,
+      website.tagline,
+    );
+    const homeSlug = resolveHomePageSlug(pages, settings.homePageSlug);
+    const webPageDocs = this.toFrappeWebPageDocs(website);
+    const pageNavItems =
+      settings.headerNavMode === 'custom-only'
+        ? []
+        : pages
+            .filter((p) => !p.hideInNav)
+            .map((p) => ({
+              doctype: 'Top Bar Item' as const,
+              label: p.title,
+              url: p.slug === homeSlug ? '/' : `/${p.slug}`,
+            }));
+    const customNavItems =
+      settings.headerNavMode === 'pages-only'
+        ? []
+        : settings.customNavLinks.map((lnk) => ({
+            doctype: 'Top Bar Item' as const,
+            label: lnk.label,
+            url: lnk.href,
+            ...(lnk.external ? { open_in_new_tab: 1 as const } : {}),
+          }));
+    const footerColumnItems = (settings.footerColumns ?? []).flatMap((col) =>
+      col.links.map((lnk) => ({
+        doctype: 'Top Bar Item' as const,
+        label: lnk.label,
+        url: lnk.href,
+        parent_label: col.heading,
+        ...(lnk.external ? { open_in_new_tab: 1 as const } : {}),
+      })),
+    );
+    const footerFlatItems = settings.footerLinks.map((lnk) => ({
+      doctype: 'Top Bar Item' as const,
+      label: lnk.label,
+      url: lnk.href,
+      ...(lnk.external ? { open_in_new_tab: 1 as const } : {}),
+    }));
+
+    const websiteSettingsDoc = {
+      doctype: 'Website Settings' as const,
+      app_name: website.title,
+      brand_html: website.title,
+      home_page: homeSlug,
+      title_prefix: website.title,
+      copyright: settings.footerText || website.title,
+      ...(settings.faviconUrl ? { favicon: settings.faviconUrl } : {}),
+      ...(settings.ogImageUrl ? { banner_image: settings.ogImageUrl } : {}),
+      ...(settings.showHeader !== false && (pageNavItems.length > 0 || customNavItems.length > 0)
+        ? { top_bar_items: [...pageNavItems, ...customNavItems] }
+        : {}),
+      ...(settings.showFooter !== false &&
+      (footerColumnItems.length > 0 || footerFlatItems.length > 0)
+        ? { footer_items: [...footerColumnItems, ...footerFlatItems] }
+        : {}),
+    };
+
+    await this.eventBus.emit({
+      type: 'export.generated',
+      module: 'backups',
+      actorUserId: user.id,
+      targetType: 'website',
+      targetId: website.id,
+      summary: `Exported Frappe Web Page import bundle for ${website.title} (${webPageDocs.length} pages)`,
+      metadata: { scope: 'website', format: 'frappe', pageCount: webPageDocs.length },
+    });
+
+    return {
+      app: 'frappe-import-bundle',
+      format: 'frappe-import-doc',
+      exportedAt: new Date().toISOString(),
+      sourceSiteName: instance.siteName,
+      sourceWebsiteTitle: website.title,
+      instructions:
+        'Import into any external Frappe/ERPNext instance with: bench --site <your-site> import-doc <filename>.json (or import each Web Page record inside Desk).',
+      docs: [...webPageDocs, websiteSettingsDoc],
+    };
+  }
+
+  async exportWebsiteBundle(user: User, websiteId: string): Promise<ScopedWebsiteExport> {
+    const website = await this.uow.websites.findById(websiteId);
+    if (!website) throw new NotFoundError('Website not found');
+    const instance = await this.instances.getFor(user, website.instanceId);
+
+    await this.eventBus.emit({
+      type: 'export.generated',
+      module: 'backups',
+      actorUserId: user.id,
+      targetType: 'website',
+      targetId: website.id,
+      summary: `Exported portable website bundle for ${website.title}`,
+      metadata: { scope: 'website', format: 'bundle', pageCount: website.pages.length },
+    });
+
+    return {
+      app: 'erp-next-platform',
+      scope: 'website',
+      schemaVersion: BACKUP_SCHEMA_VERSION,
+      exportedAt: new Date().toISOString(),
+      source: {
+        websiteId: website.id,
+        instanceId: instance.id,
+        siteName: instance.siteName,
+        hostname: website.hostname,
+      },
+      website: this.toPortableWebsitePayload(website),
+    };
+  }
+
+  async exportWorkspaceBundle(
+    user: User,
+    instanceId: string,
+    storageService?: StorageService,
+  ): Promise<ScopedWorkspaceExport> {
+    const instance = await this.instances.getFor(user, instanceId);
+    const [website, files] = await Promise.all([
+      this.uow.websites.findByInstanceId(instance.id),
+      storageService ? storageService.listVisible(user, { instanceId: instance.id }) : Promise.resolve([]),
+    ]);
+
+    const frappeWebPages = website ? this.toFrappeWebPageDocs(website) : [];
+
+    await this.eventBus.emit({
+      type: 'export.generated',
+      module: 'backups',
+      actorUserId: user.id,
+      targetType: 'instance',
+      targetId: instance.id,
+      summary: `Exported scoped workspace package for ${instance.companyName}`,
+      metadata: {
+        scope: 'workspace',
+        hasWebsite: Boolean(website),
+        storageFiles: files.length,
+      },
+    });
+
+    return {
+      app: 'erp-next-platform',
+      scope: 'workspace',
+      schemaVersion: BACKUP_SCHEMA_VERSION,
+      exportedAt: new Date().toISOString(),
+      workspace: {
+        id: instance.id,
+        companyName: instance.companyName,
+        siteName: instance.siteName,
+        hostname: instance.hostname,
+        customDomain: instance.customDomain,
+        status: instance.status,
+        installedApps: [...instance.installedApps],
+        resources: { ...instance.resources },
+        createdAt: instance.createdAt,
+        updatedAt: instance.updatedAt,
+      },
+      website: website ? this.toPortableWebsitePayload(website) : null,
+      frappeWebPages,
+      storageObjects: files.map((f) => ({
+        id: f.id,
+        scope: f.scope,
+        folder: f.folder,
+        visibility: f.visibility,
+        filename: f.filename,
+        originalName: f.originalName,
+        mimeType: f.mimeType,
+        sizeBytes: f.sizeBytes,
+        sha256: f.sha256,
+        publicUrl: f.publicUrl,
+        downloadUrl: f.downloadUrl,
+        frappeFileUrl: f.frappeFileUrl,
+        createdAt: f.createdAt,
+      })),
     };
   }
 

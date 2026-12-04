@@ -4,6 +4,7 @@ import {
   CloudUpload,
   Copy,
   Download,
+  FileJson,
   FileText,
   FolderOpen,
   Globe,
@@ -12,6 +13,7 @@ import {
   Lock,
   RefreshCw,
   Search,
+  Share2,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -61,6 +63,8 @@ export function StoragePage({ currentUser, instances, onNavigateBackups }: Stora
   const [filterInstanceId, setFilterInstanceId] = useState<string>('all');
   const [filterVisibility, setFilterVisibility] = useState<'all' | StorageVisibility>('all');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [copyingFileId, setCopyingFileId] = useState<string | null>(null);
+  const [copyTargetId, setCopyTargetId] = useState<string>(instances[0]?.id ?? '');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -407,6 +411,28 @@ export function StoragePage({ currentUser, instances, onNavigateBackups }: Stora
               <option value="public">Public CDN</option>
               <option value="private">Private</option>
             </select>
+
+            <button
+              type="button"
+              onClick={() => {
+                const params = new URLSearchParams();
+                if (filterInstanceId === 'platform') {
+                  params.set('scope', 'platform');
+                } else if (filterInstanceId !== 'all') {
+                  params.set('scope', 'workspace');
+                  params.set('instanceId', filterInstanceId);
+                }
+                const qs = params.toString();
+                void api.downloadFile(
+                  qs ? `/api/exports/storage?${qs}` : '/api/exports/storage',
+                  `storage-manifest-${filterInstanceId}.json`,
+                );
+              }}
+              className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+            >
+              <FileJson className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+              Export Catalog
+            </button>
           </div>
         </div>
 
@@ -511,47 +537,109 @@ export function StoragePage({ currentUser, instances, onNavigateBackups }: Stora
                         {file.backend}
                       </td>
                       <td className="py-3 px-6">
-                        <div className="flex items-center justify-end gap-1.5">
-                          {file.publicUrl && (
+                        <div className="flex flex-col items-end gap-2">
+                          <div className="flex items-center justify-end gap-1.5">
+                            {file.publicUrl && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await navigator.clipboard.writeText(file.publicUrl!);
+                                  setCopiedId(file.id);
+                                  setTimeout(() => setCopiedId(null), 1600);
+                                }}
+                                className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                                title="Copy public CDN URL"
+                              >
+                                {copiedId === file.id ? (
+                                  <Check className="w-3 h-3 text-emerald-600" />
+                                ) : (
+                                  <Copy className="w-3 h-3" />
+                                )}
+                                URL
+                              </button>
+                            )}
+                            {instances.some((inst) => inst.id !== file.instanceId) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const candidates = instances.filter((i) => i.id !== file.instanceId);
+                                  if (copyingFileId === file.id) {
+                                    setCopyingFileId(null);
+                                  } else {
+                                    setCopyingFileId(file.id);
+                                    setCopyTargetId(candidates[0]?.id ?? '');
+                                  }
+                                }}
+                                className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                                title="Copy / reuse in another workspace"
+                              >
+                                <Share2 className="w-3 h-3" />
+                                Reuse
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => void api.downloadFile(file.downloadUrl, file.filename)}
+                              className="min-w-[34px] min-h-[34px] flex items-center justify-center border border-slate-200 dark:border-slate-700 rounded-md text-slate-600 dark:text-slate-300 hover:text-emerald-700"
+                              title="Download file"
+                              aria-label={`Download ${file.filename}`}
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                            </button>
                             <button
                               type="button"
                               onClick={async () => {
-                                await navigator.clipboard.writeText(file.publicUrl!);
-                                setCopiedId(file.id);
-                                setTimeout(() => setCopiedId(null), 1600);
+                                await api.deleteStorageFile(file.id);
+                                await loadStorage();
                               }}
-                              className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
-                              title="Copy public CDN URL"
+                              className="min-w-[34px] min-h-[34px] flex items-center justify-center border border-slate-200 dark:border-slate-700 rounded-md text-slate-400 hover:text-red-600"
+                              title="Delete file"
+                              aria-label={`Delete ${file.filename}`}
                             >
-                              {copiedId === file.id ? (
-                                <Check className="w-3 h-3 text-emerald-600" />
-                              ) : (
-                                <Copy className="w-3 h-3" />
-                              )}
-                              URL
+                              <Trash2 className="w-3.5 h-3.5" />
                             </button>
+                          </div>
+
+                          {copyingFileId === file.id && (
+                            <div className="flex items-center gap-1.5">
+                              <select
+                                value={copyTargetId}
+                                onChange={(e) => setCopyTargetId(e.target.value)}
+                                className="min-h-[32px] px-2 py-1 text-[11px] bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded"
+                              >
+                                {instances
+                                  .filter((i) => i.id !== file.instanceId)
+                                  .map((inst) => (
+                                    <option key={inst.id} value={inst.id}>
+                                      {inst.companyName}
+                                    </option>
+                                  ))}
+                              </select>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  if (!copyTargetId) return;
+                                  setError(null);
+                                  setNotice(null);
+                                  try {
+                                    await api.copyStorageFile(file.id, {
+                                      targetInstanceId: copyTargetId,
+                                    });
+                                    setCopyingFileId(null);
+                                    setNotice(`Copied "${file.filename}" to selected workspace.`);
+                                    await loadStorage();
+                                  } catch (err) {
+                                    setError(
+                                      err instanceof ApiClientError ? err.message : 'Copy failed',
+                                    );
+                                  }
+                                }}
+                                className="min-h-[32px] px-2.5 py-1 text-[11px] font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded"
+                              >
+                                Copy
+                              </button>
+                            </div>
                           )}
-                          <button
-                            type="button"
-                            onClick={() => void api.downloadFile(file.downloadUrl, file.filename)}
-                            className="min-w-[34px] min-h-[34px] flex items-center justify-center border border-slate-200 dark:border-slate-700 rounded-md text-slate-600 dark:text-slate-300 hover:text-emerald-700"
-                            title="Download file"
-                            aria-label={`Download ${file.filename}`}
-                          >
-                            <Download className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await api.deleteStorageFile(file.id);
-                              await loadStorage();
-                            }}
-                            className="min-w-[34px] min-h-[34px] flex items-center justify-center border border-slate-200 dark:border-slate-700 rounded-md text-slate-400 hover:text-red-600"
-                            title="Delete file"
-                            aria-label={`Delete ${file.filename}`}
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
                         </div>
                       </td>
                     </tr>

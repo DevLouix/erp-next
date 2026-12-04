@@ -580,6 +580,31 @@ export const api = {
       { method: 'POST' },
     ),
 
+  copyStorageFile: (
+    id: string,
+    body: {
+      targetInstanceId: string;
+      visibility?: StorageVisibility;
+      folder?: StorageFolder;
+      syncToFrappe?: boolean;
+    },
+  ) =>
+    request<{ file: StorageObject }>(`/api/storage/files/${encodeURIComponent(id)}/copy`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  importWebsiteBundle: (
+    websiteId: string,
+    bundle: unknown,
+    expectedVersion: number,
+    mode: 'replace-all' | 'pages-only' | 'design-only' = 'replace-all',
+  ) =>
+    request<{ website: Website }>(`/api/websites/${encodeURIComponent(websiteId)}/import`, {
+      method: 'POST',
+      body: JSON.stringify({ bundle, expectedVersion, mode }),
+    }),
+
   listFrappeSiteFiles: (instanceId: string) =>
     request<{ mounted: boolean; siteName: string; files: FrappeSiteFileEntry[] }>(
       `/api/instances/${encodeURIComponent(instanceId)}/frappe-files`,

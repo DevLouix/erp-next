@@ -4,6 +4,7 @@ import {
   CloudUpload,
   Download,
   FileJson,
+  Globe,
   HardDrive,
   Plus,
   Trash2,
@@ -12,19 +13,30 @@ import {
 import type {
   BackupSnapshotMeta,
   ImportSummary,
+  Instance,
   SiteBackup,
   SiteBackupSettings,
   User,
+  Website,
 } from '../../shared/types.js';
 import { api, ApiClientError } from '../api.js';
 import { StatusText } from '../components/StatusText.js';
 
 interface BackupsPageProps {
   currentUser: User;
+  instances?: Instance[];
+  websites?: Website[];
 }
 
-export function BackupsPage({ currentUser }: BackupsPageProps) {
+export function BackupsPage({
+  currentUser,
+  instances = [],
+  websites = [],
+}: BackupsPageProps) {
   const isAdmin = currentUser.role === 'admin';
+  const [selectedExportInstanceId, setSelectedExportInstanceId] = useState<string>(
+    instances[0]?.id ?? '',
+  );
   const [siteBackups, setSiteBackups] = useState<SiteBackup[]>([]);
   const [settings, setSettings] = useState<SiteBackupSettings | null>(null);
   const [snapshots, setSnapshots] = useState<BackupSnapshotMeta[]>([]);
@@ -70,6 +82,18 @@ export function BackupsPage({ currentUser }: BackupsPageProps) {
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    if (!selectedExportInstanceId && instances[0]?.id) {
+      setSelectedExportInstanceId(instances[0].id);
+    }
+  }, [instances, selectedExportInstanceId]);
+
+  const selectedExportInstance =
+    instances.find((i) => i.id === selectedExportInstanceId) ?? instances[0] ?? null;
+  const selectedExportWebsite = selectedExportInstance
+    ? websites.find((w) => w.instanceId === selectedExportInstance.id) ?? null
+    : null;
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -149,6 +173,111 @@ export function BackupsPage({ currentUser }: BackupsPageProps) {
           {error}
         </div>
       )}
+
+      {/* Per-Scope Portable Export & Frappe Reuse (All Users) */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Per-Scope Portable Data Export &amp; Frappe Reuse
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Download structured non-secret packages for any of your workspaces, websites, or file manifests to reuse in another instance or import into Frappe.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              void handleDownload('/api/exports/storage', 'all-visible-storage-manifest.json')
+            }
+            className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 self-start sm:self-auto"
+          >
+            <Download className="w-3.5 h-3.5" />
+            All Visible Storage Catalog
+          </button>
+        </div>
+
+        {instances.length === 0 ? (
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Create an ERP workspace first to export scoped packages.
+          </p>
+        ) : (
+          <div className="flex flex-col lg:flex-row lg:items-center gap-3">
+            <select
+              value={selectedExportInstance?.id ?? ''}
+              onChange={(e) => setSelectedExportInstanceId(e.target.value)}
+              className="w-full lg:w-72 min-h-[40px] px-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+            >
+              {instances.map((inst) => (
+                <option key={inst.id} value={inst.id}>
+                  {inst.companyName} ({inst.siteName})
+                </option>
+              ))}
+            </select>
+
+            {selectedExportInstance && (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    void handleDownload(
+                      `/api/exports/workspace/${encodeURIComponent(selectedExportInstance.id)}`,
+                      `${selectedExportInstance.siteName}-workspace-export.json`,
+                    )
+                  }
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-slate-800 dark:text-slate-100 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 whitespace-nowrap"
+                >
+                  <FileJson className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                  Workspace Bundle (.json)
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void handleDownload(
+                      `/api/exports/storage?scope=workspace&instanceId=${encodeURIComponent(selectedExportInstance.id)}`,
+                      `${selectedExportInstance.siteName}-storage-manifest.json`,
+                    )
+                  }
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Workspace Storage (.json)
+                </button>
+                {selectedExportWebsite && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleDownload(
+                          `/api/exports/website/${encodeURIComponent(selectedExportWebsite.id)}`,
+                          `${selectedExportWebsite.slug}-website-export.json`,
+                        )
+                      }
+                      className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                    >
+                      <Globe className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                      Website Bundle (.json)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleDownload(
+                          `/api/exports/website/${encodeURIComponent(selectedExportWebsite.id)}?format=frappe`,
+                          `${selectedExportWebsite.slug}.frappe-webpages.json`,
+                        )
+                      }
+                      className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 rounded-lg hover:bg-emerald-50 dark:hover:bg-emerald-950/30 whitespace-nowrap"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Frappe Doc Bundle (.json)
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
 
       {/* Site Backups Archive */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">

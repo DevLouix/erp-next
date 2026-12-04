@@ -208,11 +208,23 @@ export const WEBSITE_FONT_PAIRINGS = [
 ] as const;
 
 export const WEBSITE_HEADER_STYLES = ['sticky', 'minimal', 'static'] as const;
+export const WEBSITE_HEADER_LAYOUTS = ['left', 'centered', 'split'] as const;
+export const WEBSITE_NAV_MODES = ['pages-and-custom', 'custom-only', 'pages-only'] as const;
+export const WEBSITE_FOOTER_LAYOUTS = ['simple', 'columns', 'centered'] as const;
 export const WEBSITE_TRAILING_SLASH_MODES = ['ignore', 'strip', 'append'] as const;
 export const WEBSITE_CORNER_RADII = ['sharp', 'balanced', 'soft'] as const;
 export const WEBSITE_BUTTON_STYLES = ['pill', 'rounded', 'square'] as const;
 export const WEBSITE_BLOCK_SURFACES = ['default', 'muted', 'contrast', 'accent'] as const;
 export const WEBSITE_BLOCK_ALIGNS = ['left', 'center'] as const;
+export const WEBSITE_BLOCK_PADDINGS = ['compact', 'standard', 'spacious'] as const;
+export const WEBSITE_SOCIAL_PLATFORMS = [
+  'linkedin',
+  'x',
+  'github',
+  'youtube',
+  'instagram',
+  'website',
+] as const;
 
 function isSafeLinkHref(value: string): boolean {
   const v = value.trim();
@@ -278,6 +290,22 @@ export const websiteNavLinkSchema = z.object({
   external: z.boolean().optional(),
 });
 
+export const websiteFooterColumnSchema = z.object({
+  heading: z.string().trim().min(1, 'Column heading is required').max(48),
+  links: z.array(websiteNavLinkSchema).max(8, 'Maximum 8 links per footer column'),
+});
+
+export const websiteSocialLinkSchema = z.object({
+  platform: z.enum(WEBSITE_SOCIAL_PLATFORMS),
+  url: z
+    .string()
+    .trim()
+    .min(1, 'Social URL is required')
+    .max(512)
+    .refine((v) => /^https?:\/\/[^\s]+$/i.test(v), 'Social URL must start with http(s)://'),
+  label: z.string().trim().max(48).optional(),
+});
+
 export const websiteSiteSettingsSchema = z.object({
   homePageSlug: z
     .string()
@@ -289,6 +317,11 @@ export const websiteSiteSettingsSchema = z.object({
   themePreset: z.enum(WEBSITE_THEME_PRESETS).optional(),
   fontPairing: z.enum(WEBSITE_FONT_PAIRINGS).optional(),
   headerStyle: z.enum(WEBSITE_HEADER_STYLES).optional(),
+  showHeader: z.boolean().optional(),
+  headerLayout: z.enum(WEBSITE_HEADER_LAYOUTS).optional(),
+  headerNavMode: z.enum(WEBSITE_NAV_MODES).optional(),
+  headerShowLogo: z.boolean().optional(),
+  headerShowTitle: z.boolean().optional(),
   showHeaderCta: z.boolean().optional(),
   headerCtaLabel: z.string().trim().max(48).optional(),
   headerCtaHref: z
@@ -297,9 +330,44 @@ export const websiteSiteSettingsSchema = z.object({
     .max(512)
     .refine(isSafeLinkHref, 'Header CTA URL must start with /, #, https://, or http://')
     .optional(),
+  headerSecondaryCtaLabel: z.string().trim().max(48).optional(),
+  headerSecondaryCtaHref: z
+    .string()
+    .trim()
+    .max(512)
+    .refine(isSafeLinkHref, 'Header secondary link must start with /, #, https://, or http://')
+    .optional(),
   customNavLinks: z.array(websiteNavLinkSchema).max(12, 'Maximum 12 header links').optional(),
+  showFooter: z.boolean().optional(),
+  footerLayout: z.enum(WEBSITE_FOOTER_LAYOUTS).optional(),
+  footerDescription: z.string().trim().max(320).optional(),
+  footerColumns: z.array(websiteFooterColumnSchema).max(4, 'Maximum 4 footer columns').optional(),
+  footerSocialLinks: z.array(websiteSocialLinkSchema).max(8, 'Maximum 8 social links').optional(),
+  footerShowNewsletter: z.boolean().optional(),
   footerText: z.string().trim().max(240).optional(),
   footerLinks: z.array(websiteNavLinkSchema).max(12, 'Maximum 12 footer links').optional(),
+  preFooterEnabled: z.boolean().optional(),
+  preFooterEyebrow: z.string().trim().max(80).optional(),
+  preFooterHeading: z.string().trim().max(160).optional(),
+  preFooterBody: z.string().trim().max(600).optional(),
+  preFooterCtaLabel: z.string().trim().max(48).optional(),
+  preFooterCtaHref: z
+    .string()
+    .trim()
+    .max(512)
+    .refine(isSafeLinkHref, 'Pre-footer CTA URL must start with /, #, https://, or http://')
+    .optional(),
+  preFooterSecondaryCtaLabel: z.string().trim().max(48).optional(),
+  preFooterSecondaryCtaHref: z
+    .string()
+    .trim()
+    .max(512)
+    .refine(isSafeLinkHref, 'Pre-footer secondary URL must start with /, #, https://, or http://')
+    .optional(),
+  preFooterSurface: z.enum(WEBSITE_BLOCK_SURFACES).optional(),
+  showBackToTop: z.boolean().optional(),
+  cookieBannerEnabled: z.boolean().optional(),
+  cookieBannerText: z.string().trim().max(280).optional(),
   faviconUrl: z
     .string()
     .trim()
@@ -452,6 +520,11 @@ export const pageSettingsSchema = z.object({
     .refine((v) => !RESERVED_PAGE_SLUGS.has(v), 'This page slug is reserved'),
   metaTitle: z.string().trim().max(160),
   metaDescription: z.string().trim().max(320),
+  hideInNav: z.boolean().optional(),
+  hideHeader: z.boolean().optional(),
+  hideFooter: z.boolean().optional(),
+  hideAnnouncement: z.boolean().optional(),
+  hidePreFooter: z.boolean().optional(),
 });
 
 export const websiteBlockSchema = z.object({
@@ -475,6 +548,14 @@ export const websiteBlockSchema = z.object({
   secondaryCtaLabel: z.string().max(80).optional(),
   secondaryCtaHref: z.string().max(512).optional(),
   embedUrl: z.string().max(2048).optional(),
+  hidden: z.boolean().optional(),
+  anchorId: z
+    .string()
+    .trim()
+    .max(64)
+    .regex(/^(?:[a-z0-9][a-z0-9-]*)?$/i, 'Anchor ID may only contain letters, numbers, and hyphens')
+    .optional(),
+  padding: z.enum(WEBSITE_BLOCK_PADDINGS).optional(),
   items: z.array(
     z.object({
       title: z.string().max(160),
@@ -553,3 +634,17 @@ export const updateStorageFileSchema = z.object({
   folder: z.enum(STORAGE_FOLDERS).optional(),
   filename: z.string().trim().min(1).max(160).optional(),
 });
+
+export const importWebsiteBundleSchema = z.object({
+  expectedVersion: z.number().int().min(1),
+  mode: z.enum(['replace-all', 'pages-only', 'design-only']).optional().default('replace-all'),
+  bundle: z.unknown(),
+});
+
+export const copyStorageFileSchema = z.object({
+  targetInstanceId: z.string().trim().min(1, 'Select a destination workspace'),
+  visibility: z.enum(STORAGE_VISIBILITIES).optional(),
+  folder: z.enum(STORAGE_FOLDERS).optional(),
+  syncToFrappe: z.boolean().optional(),
+});
+

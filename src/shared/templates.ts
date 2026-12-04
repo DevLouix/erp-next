@@ -1,16 +1,23 @@
 import type {
   WebsiteBlock,
   WebsiteBlockAlign,
+  WebsiteBlockPadding,
   WebsiteBlockSurface,
   WebsiteBlockType,
   WebsiteButtonStyle,
   WebsiteCornerRadius,
   WebsiteFontPairing,
+  WebsiteFooterColumn,
+  WebsiteFooterLayout,
+  WebsiteHeaderLayout,
   WebsiteHeaderStyle,
   WebsiteNavLink,
+  WebsiteNavMode,
   WebsitePage,
   WebsiteRedirectRule,
   WebsiteSiteSettings,
+  WebsiteSocialLink,
+  WebsiteSocialPlatform,
   WebsiteTemplateId,
   WebsiteThemePreset,
   WebsiteTrailingSlashMode,
@@ -93,6 +100,9 @@ function makeEmptyBlock(type: WebsiteBlockType, id: string): WebsiteBlock {
     secondaryCtaLabel: '',
     secondaryCtaHref: '',
     embedUrl: '',
+    hidden: false,
+    anchorId: '',
+    padding: 'standard',
   };
 }
 
@@ -1570,8 +1580,20 @@ export function createTemplatePages(templateId: WebsiteTemplateId, idFactory: ()
 
 const VALID_SURFACES = new Set<WebsiteBlockSurface>(['default', 'muted', 'contrast', 'accent']);
 const VALID_ALIGNS = new Set<WebsiteBlockAlign>(['left', 'center']);
+const VALID_PADDINGS = new Set<WebsiteBlockPadding>(['compact', 'standard', 'spacious']);
 const VALID_CORNER_RADII = new Set<WebsiteCornerRadius>(['sharp', 'balanced', 'soft']);
 const VALID_BUTTON_STYLES = new Set<WebsiteButtonStyle>(['pill', 'rounded', 'square']);
+const VALID_HEADER_LAYOUTS = new Set<WebsiteHeaderLayout>(['left', 'centered', 'split']);
+const VALID_NAV_MODES = new Set<WebsiteNavMode>(['pages-and-custom', 'custom-only', 'pages-only']);
+const VALID_FOOTER_LAYOUTS = new Set<WebsiteFooterLayout>(['simple', 'columns', 'centered']);
+const VALID_SOCIAL_PLATFORMS = new Set<WebsiteSocialPlatform>([
+  'linkedin',
+  'x',
+  'github',
+  'youtube',
+  'instagram',
+  'website',
+]);
 
 export function normalizeWebsiteBlock(raw: unknown, fallbackId = 'blk_0'): WebsiteBlock {
   const rec = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
@@ -1601,6 +1623,11 @@ export function normalizeWebsiteBlock(raw: unknown, fallbackId = 'blk_0'): Websi
     secondaryCtaLabel: typeof rec.secondaryCtaLabel === 'string' ? rec.secondaryCtaLabel : '',
     secondaryCtaHref: typeof rec.secondaryCtaHref === 'string' ? rec.secondaryCtaHref : '',
     embedUrl: typeof rec.embedUrl === 'string' ? rec.embedUrl : '',
+    hidden: Boolean(rec.hidden),
+    anchorId: typeof rec.anchorId === 'string' ? rec.anchorId.trim().slice(0, 64) : '',
+    padding: VALID_PADDINGS.has(rec.padding as WebsiteBlockPadding)
+      ? (rec.padding as WebsiteBlockPadding)
+      : 'standard',
     items: rawItems.map((it) => {
       const item = it && typeof it === 'object' ? (it as Record<string, unknown>) : {};
       return {
@@ -1643,6 +1670,11 @@ export function normalizeWebsitePages(rawPages: unknown): WebsitePage[] {
       title,
       metaTitle: typeof rec.metaTitle === 'string' ? rec.metaTitle : title,
       metaDescription: typeof rec.metaDescription === 'string' ? rec.metaDescription : '',
+      hideInNav: Boolean(rec.hideInNav),
+      hideHeader: Boolean(rec.hideHeader),
+      hideFooter: Boolean(rec.hideFooter),
+      hideAnnouncement: Boolean(rec.hideAnnouncement),
+      hidePreFooter: Boolean(rec.hidePreFooter),
       blocks: rawBlocks.map((b, blkIdx) => normalizeWebsiteBlock(b, `blk_${pageIdx}_${blkIdx}`)),
     };
   });
@@ -1678,12 +1710,37 @@ export function defaultWebsiteSiteSettings(
     themePreset: 'editorial-light',
     fontPairing: 'jakarta-dm',
     headerStyle: 'sticky',
+    showHeader: true,
+    headerLayout: 'left',
+    headerNavMode: 'pages-and-custom',
+    headerShowLogo: true,
+    headerShowTitle: true,
     showHeaderCta: true,
     headerCtaLabel: 'Contact us',
     headerCtaHref: '/contact',
+    headerSecondaryCtaLabel: '',
+    headerSecondaryCtaHref: '',
     customNavLinks: [],
+    showFooter: true,
+    footerLayout: 'simple',
+    footerDescription: tagline || '',
+    footerColumns: [],
+    footerSocialLinks: [],
+    footerShowNewsletter: false,
     footerText: websiteTitle ? `${websiteTitle}${tagline ? ` · ${tagline}` : ''}` : '',
     footerLinks: [],
+    preFooterEnabled: false,
+    preFooterEyebrow: 'Get Started',
+    preFooterHeading: 'Ready to streamline operations with one unified system?',
+    preFooterBody: 'Schedule a live walkthrough with our deployment engineers.',
+    preFooterCtaLabel: 'Book a Demo',
+    preFooterCtaHref: '/contact',
+    preFooterSecondaryCtaLabel: '',
+    preFooterSecondaryCtaHref: '',
+    preFooterSurface: 'contrast',
+    showBackToTop: true,
+    cookieBannerEnabled: false,
+    cookieBannerText: 'We use strictly necessary storage and privacy-first analytics to keep this site fast.',
     faviconUrl: '',
     ogImageUrl: '',
     searchEngineIndexing: true,
@@ -1698,7 +1755,7 @@ export function defaultWebsiteSiteSettings(
   };
 }
 
-function normalizeNavLinks(raw: unknown): WebsiteNavLink[] {
+function normalizeNavLinks(raw: unknown, max = 12): WebsiteNavLink[] {
   if (!Array.isArray(raw)) return [];
   return raw
     .map((entry) => {
@@ -1713,7 +1770,45 @@ function normalizeNavLinks(raw: unknown): WebsiteNavLink[] {
       };
     })
     .filter((v): v is WebsiteNavLink => v !== null)
-    .slice(0, 12);
+    .slice(0, max);
+}
+
+function normalizeFooterColumns(raw: unknown): WebsiteFooterColumn[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((entry) => {
+      const rec = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : {};
+      const heading = typeof rec.heading === 'string' ? rec.heading.trim().slice(0, 48) : '';
+      if (!heading) return null;
+      return {
+        heading,
+        links: normalizeNavLinks(rec.links, 8),
+      };
+    })
+    .filter((v): v is WebsiteFooterColumn => v !== null)
+    .slice(0, 4);
+}
+
+function normalizeSocialLinks(raw: unknown): WebsiteSocialLink[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((entry) => {
+      const rec = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : {};
+      const url = typeof rec.url === 'string' ? rec.url.trim().slice(0, 512) : '';
+      if (!url || !/^https?:\/\/[^\s]+$/i.test(url)) return null;
+      const platform = VALID_SOCIAL_PLATFORMS.has(rec.platform as WebsiteSocialPlatform)
+        ? (rec.platform as WebsiteSocialPlatform)
+        : 'website';
+      return {
+        platform,
+        url,
+        ...(typeof rec.label === 'string' && rec.label.trim()
+          ? { label: rec.label.trim().slice(0, 48) }
+          : {}),
+      };
+    })
+    .filter((v): v is WebsiteSocialLink => v !== null)
+    .slice(0, 8);
 }
 
 export function normalizeWebsiteSiteSettings(
@@ -1742,15 +1837,64 @@ export function normalizeWebsiteSiteSettings(
     headerStyle: HEADER_SET.has(rec.headerStyle as WebsiteHeaderStyle)
       ? (rec.headerStyle as WebsiteHeaderStyle)
       : defaults.headerStyle,
+    showHeader: typeof rec.showHeader === 'boolean' ? rec.showHeader : defaults.showHeader,
+    headerLayout: VALID_HEADER_LAYOUTS.has(rec.headerLayout as WebsiteHeaderLayout)
+      ? (rec.headerLayout as WebsiteHeaderLayout)
+      : defaults.headerLayout,
+    headerNavMode: VALID_NAV_MODES.has(rec.headerNavMode as WebsiteNavMode)
+      ? (rec.headerNavMode as WebsiteNavMode)
+      : defaults.headerNavMode,
+    headerShowLogo:
+      typeof rec.headerShowLogo === 'boolean' ? rec.headerShowLogo : defaults.headerShowLogo,
+    headerShowTitle:
+      typeof rec.headerShowTitle === 'boolean' ? rec.headerShowTitle : defaults.headerShowTitle,
     showHeaderCta:
       typeof rec.showHeaderCta === 'boolean' ? rec.showHeaderCta : defaults.showHeaderCta,
     headerCtaLabel:
       typeof rec.headerCtaLabel === 'string' ? rec.headerCtaLabel : defaults.headerCtaLabel,
     headerCtaHref:
       typeof rec.headerCtaHref === 'string' ? rec.headerCtaHref : defaults.headerCtaHref,
+    headerSecondaryCtaLabel:
+      typeof rec.headerSecondaryCtaLabel === 'string' ? rec.headerSecondaryCtaLabel : '',
+    headerSecondaryCtaHref:
+      typeof rec.headerSecondaryCtaHref === 'string' ? rec.headerSecondaryCtaHref : '',
     customNavLinks: normalizeNavLinks(rec.customNavLinks),
+    showFooter: typeof rec.showFooter === 'boolean' ? rec.showFooter : defaults.showFooter,
+    footerLayout: VALID_FOOTER_LAYOUTS.has(rec.footerLayout as WebsiteFooterLayout)
+      ? (rec.footerLayout as WebsiteFooterLayout)
+      : defaults.footerLayout,
+    footerDescription:
+      typeof rec.footerDescription === 'string' ? rec.footerDescription : defaults.footerDescription,
+    footerColumns: normalizeFooterColumns(rec.footerColumns),
+    footerSocialLinks: normalizeSocialLinks(rec.footerSocialLinks),
+    footerShowNewsletter: Boolean(rec.footerShowNewsletter),
     footerText: typeof rec.footerText === 'string' ? rec.footerText : defaults.footerText,
     footerLinks: normalizeNavLinks(rec.footerLinks),
+    preFooterEnabled: Boolean(rec.preFooterEnabled),
+    preFooterEyebrow:
+      typeof rec.preFooterEyebrow === 'string' ? rec.preFooterEyebrow : defaults.preFooterEyebrow,
+    preFooterHeading:
+      typeof rec.preFooterHeading === 'string' ? rec.preFooterHeading : defaults.preFooterHeading,
+    preFooterBody:
+      typeof rec.preFooterBody === 'string' ? rec.preFooterBody : defaults.preFooterBody,
+    preFooterCtaLabel:
+      typeof rec.preFooterCtaLabel === 'string' ? rec.preFooterCtaLabel : defaults.preFooterCtaLabel,
+    preFooterCtaHref:
+      typeof rec.preFooterCtaHref === 'string' ? rec.preFooterCtaHref : defaults.preFooterCtaHref,
+    preFooterSecondaryCtaLabel:
+      typeof rec.preFooterSecondaryCtaLabel === 'string' ? rec.preFooterSecondaryCtaLabel : '',
+    preFooterSecondaryCtaHref:
+      typeof rec.preFooterSecondaryCtaHref === 'string' ? rec.preFooterSecondaryCtaHref : '',
+    preFooterSurface: VALID_SURFACES.has(rec.preFooterSurface as WebsiteBlockSurface)
+      ? (rec.preFooterSurface as WebsiteBlockSurface)
+      : defaults.preFooterSurface,
+    showBackToTop:
+      typeof rec.showBackToTop === 'boolean' ? rec.showBackToTop : defaults.showBackToTop,
+    cookieBannerEnabled: Boolean(rec.cookieBannerEnabled),
+    cookieBannerText:
+      typeof rec.cookieBannerText === 'string' && rec.cookieBannerText
+        ? rec.cookieBannerText
+        : defaults.cookieBannerText,
     faviconUrl: typeof rec.faviconUrl === 'string' ? rec.faviconUrl : '',
     ogImageUrl: typeof rec.ogImageUrl === 'string' ? rec.ogImageUrl : '',
     searchEngineIndexing:

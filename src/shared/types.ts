@@ -136,16 +136,38 @@ export type WebsiteFontPairing =
   | 'cormorant-dm';
 
 export type WebsiteHeaderStyle = 'sticky' | 'minimal' | 'static';
+export type WebsiteHeaderLayout = 'left' | 'centered' | 'split';
+export type WebsiteNavMode = 'pages-and-custom' | 'custom-only' | 'pages-only';
+export type WebsiteFooterLayout = 'simple' | 'columns' | 'centered';
 export type WebsiteTrailingSlashMode = 'ignore' | 'strip' | 'append';
 export type WebsiteCornerRadius = 'sharp' | 'balanced' | 'soft';
 export type WebsiteButtonStyle = 'pill' | 'rounded' | 'square';
 export type WebsiteBlockSurface = 'default' | 'muted' | 'contrast' | 'accent';
 export type WebsiteBlockAlign = 'left' | 'center';
+export type WebsiteBlockPadding = 'compact' | 'standard' | 'spacious';
+export type WebsiteSocialPlatform =
+  | 'linkedin'
+  | 'x'
+  | 'github'
+  | 'youtube'
+  | 'instagram'
+  | 'website';
 
 export interface WebsiteNavLink {
   label: string;
   href: string;
   external?: boolean;
+}
+
+export interface WebsiteFooterColumn {
+  heading: string;
+  links: WebsiteNavLink[];
+}
+
+export interface WebsiteSocialLink {
+  platform: WebsiteSocialPlatform;
+  url: string;
+  label?: string;
 }
 
 export interface WebsiteRedirectRule {
@@ -162,12 +184,37 @@ export interface WebsiteSiteSettings {
   themePreset: WebsiteThemePreset;
   fontPairing: WebsiteFontPairing;
   headerStyle: WebsiteHeaderStyle;
+  showHeader?: boolean;
+  headerLayout?: WebsiteHeaderLayout;
+  headerNavMode?: WebsiteNavMode;
+  headerShowLogo?: boolean;
+  headerShowTitle?: boolean;
   showHeaderCta: boolean;
   headerCtaLabel: string;
   headerCtaHref: string;
+  headerSecondaryCtaLabel?: string;
+  headerSecondaryCtaHref?: string;
   customNavLinks: WebsiteNavLink[];
+  showFooter?: boolean;
+  footerLayout?: WebsiteFooterLayout;
+  footerDescription?: string;
+  footerColumns?: WebsiteFooterColumn[];
+  footerSocialLinks?: WebsiteSocialLink[];
+  footerShowNewsletter?: boolean;
   footerText: string;
   footerLinks: WebsiteNavLink[];
+  preFooterEnabled?: boolean;
+  preFooterEyebrow?: string;
+  preFooterHeading?: string;
+  preFooterBody?: string;
+  preFooterCtaLabel?: string;
+  preFooterCtaHref?: string;
+  preFooterSecondaryCtaLabel?: string;
+  preFooterSecondaryCtaHref?: string;
+  preFooterSurface?: WebsiteBlockSurface;
+  showBackToTop?: boolean;
+  cookieBannerEnabled?: boolean;
+  cookieBannerText?: string;
   faviconUrl: string;
   ogImageUrl: string;
   searchEngineIndexing: boolean;
@@ -236,6 +283,9 @@ export interface WebsiteBlock {
   secondaryCtaLabel?: string;
   secondaryCtaHref?: string;
   embedUrl?: string;
+  hidden?: boolean;
+  anchorId?: string;
+  padding?: WebsiteBlockPadding;
 }
 
 export interface WebsitePage {
@@ -244,6 +294,11 @@ export interface WebsitePage {
   title: string;
   metaTitle: string;
   metaDescription: string;
+  hideInNav?: boolean;
+  hideHeader?: boolean;
+  hideFooter?: boolean;
+  hideAnnouncement?: boolean;
+  hidePreFooter?: boolean;
   blocks: WebsiteBlock[];
 }
 
@@ -431,6 +486,7 @@ export type DomainEventType =
   | 'website.redirects_updated'
   | 'website.inquiry_submitted'
   | 'website.published'
+  | 'website.imported'
   | 'website.domain_updated'
   | 'website.alias_added'
   | 'website.alias_removed'
@@ -442,10 +498,12 @@ export type DomainEventType =
   | 'backup.settings_updated'
   | 'snapshot.created'
   | 'snapshot.imported'
+  | 'export.generated'
   | 'webhook.created'
   | 'webhook.dispatched'
   | 'storage.uploaded'
   | 'storage.updated'
+  | 'storage.copied'
   | 'storage.deleted'
   | 'storage.synced_to_frappe'
   | 'user.role_changed'
@@ -565,4 +623,135 @@ export interface AuthStatusResponse {
   passcodeRequired?: boolean;
   adminClaimed?: boolean;
 }
+
+export type ExportScope = 'workspace' | 'website' | 'storage';
+
+export interface FrappeWebPageImportDoc {
+  doctype: 'Web Page';
+  name: string;
+  title: string;
+  route: string;
+  published: 1 | 0;
+  content_type: 'HTML';
+  main_section_html: string;
+  custom_css?: string;
+  meta_title?: string;
+  meta_description?: string;
+}
+
+export interface FrappeWebsiteSettingsImportDoc {
+  doctype: 'Website Settings';
+  app_name: string;
+  brand_html: string;
+  home_page: string;
+  title_prefix: string;
+  copyright?: string;
+  favicon?: string;
+  banner_image?: string;
+  top_bar_items?: Array<{
+    doctype: 'Top Bar Item';
+    label: string;
+    url: string;
+    open_in_new_tab?: 0 | 1;
+  }>;
+  footer_items?: Array<{
+    doctype: 'Top Bar Item';
+    label: string;
+    url: string;
+    parent_label?: string;
+    open_in_new_tab?: 0 | 1;
+  }>;
+}
+
+export interface FrappeImportDocBundle {
+  app: 'frappe-import-bundle';
+  format: 'frappe-import-doc';
+  exportedAt: string;
+  sourceSiteName: string;
+  sourceWebsiteTitle: string;
+  instructions: string;
+  docs: Array<FrappeWebPageImportDoc | FrappeWebsiteSettingsImportDoc>;
+}
+
+export interface ScopedWebsiteExportPayload {
+  templateId: WebsiteTemplateId;
+  title: string;
+  tagline: string;
+  accentColor: string;
+  logoUrl: string;
+  status: WebsiteStatus;
+  pages: WebsitePage[];
+  siteSettings: WebsiteSiteSettings;
+  redirects: WebsiteRedirectRule[];
+  customDomain: string | null;
+  domainAliases: string[];
+}
+
+export interface ScopedWebsiteExport {
+  app: 'erp-next-platform';
+  scope: 'website';
+  schemaVersion: number;
+  exportedAt: string;
+  source: {
+    websiteId: string;
+    instanceId: string;
+    siteName: string;
+    hostname: string;
+  };
+  website: ScopedWebsiteExportPayload;
+}
+
+export interface ScopedStorageItemExport {
+  id: string;
+  scope: StorageScope;
+  folder: StorageFolder;
+  visibility: StorageVisibility;
+  filename: string;
+  originalName: string;
+  mimeType: string;
+  sizeBytes: number;
+  sha256: string;
+  publicUrl: string | null;
+  downloadUrl: string;
+  frappeFileUrl: string | null;
+  createdAt: string;
+}
+
+export interface ScopedStorageExport {
+  app: 'erp-next-platform';
+  scope: 'storage';
+  schemaVersion: number;
+  exportedAt: string;
+  filter: {
+    scope?: StorageScope;
+    instanceId?: string;
+    websiteId?: string;
+  };
+  totalObjects: number;
+  totalBytes: number;
+  files: ScopedStorageItemExport[];
+}
+
+export interface ScopedWorkspaceExport {
+  app: 'erp-next-platform';
+  scope: 'workspace';
+  schemaVersion: number;
+  exportedAt: string;
+  workspace: {
+    id: string;
+    companyName: string;
+    siteName: string;
+    hostname: string;
+    customDomain: string | null;
+    status: InstanceStatus;
+    installedApps: ErpAppId[];
+    resources: InstanceResources;
+    createdAt: string;
+    updatedAt: string;
+  };
+  website: ScopedWebsiteExportPayload | null;
+  frappeWebPages: FrappeWebPageImportDoc[];
+  storageObjects: ScopedStorageItemExport[];
+}
+
 

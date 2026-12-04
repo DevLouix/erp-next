@@ -5,11 +5,15 @@ import {
   createTemplatePages,
   defaultWebsiteSiteSettings,
   getWebsiteTemplate,
+  normalizeWebsitePages,
+  normalizeWebsiteRedirects,
   normalizeWebsiteSiteSettings,
   resolveHomePageSlug,
 } from '../../shared/templates.js';
 import {
+  importWebsiteBundleSchema,
   normalizeCustomDomain,
+  WEBSITE_TEMPLATES,
   websiteInquirySchema,
   websitePageSchema,
   websiteRedirectsSchema,
@@ -257,6 +261,146 @@ export class WebsiteService {
       targetId: updated.id,
       summary: `Saved ${pages.length} page(s) on ${updated.title} (v${updated.version})`,
       metadata: { pageCount: pages.length, version: updated.version },
+    });
+    return updated;
+  }
+
+  async importBundle(
+    user: User,
+    websiteId: string,
+    rawInput: unknown,
+  ): Promise<Website> {
+    const website = await this.getFor(user, websiteId);
+    const parsedInput = importWebsiteBundleSchema.parse(rawInput);
+    const rawBundle = parsedInput.bundle;
+    if (!rawBundle || typeof rawBundle !== 'object' || Array.isArray(rawBundle)) {
+      throw new ValidationError('Import payload must be a JSON object');
+    }
+
+    const record = rawBundle as Record<string, unknown>;
+    let candidate: Record<string, unknown> = record;
+    if (record.scope === 'workspace') {
+      if (!record.website || typeof record.website !== 'object' || Array.isArray(record.website)) {
+        throw new ValidationError('This workspace export does not contain website pages to import');
+      }
+      candidate = record.website as Record<string, unknown>;
+    } else if (record.website && typeof record.website === 'object' && !Array.isArray(record.website)) {
+      candidate = record.website as Record<string, unknown>;
+    }
+
+    const mode = parsedInput.mode;
+    let nextPages = website.pages;
+    if (mode !== 'design-only') {
+      if (!Array.isArray(candidate.pages) || candidate.pages.length === 0) {
+        throw new ValidationError('Imported website JSON must contain a non-empty pages array');
+      }
+      const normalized = normalizeWebsitePages(candidate.pages).map((p) => ({
+        ...p,
+        id: `pg_${randomUUID().slice(0, 8)}`,
+        blocks: (p.blocks ?? []).map((b) => ({
+          ...b,
+          id: `blk_${randomUUID().slice(0, 8)}`,
+        })),
+      }));
+      nextPages = websitePageSchema.array().min(1).parse(normalized);
+      const slugs = new Set<string>();
+      for (const page of nextPages) {
+        if (slugs.has(page.slug)) {
+          throw new ValidationError(`Duplicate imported page slug "${page.slug}"`);
+        }
+        slugs.add(page.slug);
+      }
+    }
+
+    let nextTitle = website.title;
+    let nextTagline = website.tagline;
+    let nextAccentColor = website.accentColor;
+    let nextLogoUrl = website.logoUrl;
+    let nextTemplateId = website.templateId;
+    let nextSiteSettings = website.siteSettings;
+    let nextRedirects = website.redirects;
+
+    if (mode !== 'pages-only') {
+      const candidateTitle =
+        typeof candidate.title === 'string' && candidate.title.trim()
+          ? candidate.title.trim()
+          : website.title;
+      const candidateTagline =
+        typeof candidate.tagline === 'string' ? candidate.tagline.trim() : website.tagline;
+      const candidateAccent =
+        typeof candidate.accentColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(candidate.accentColor)
+          ? candidate.accentColor
+          : website.accentColor;
+      const candidateLogo =
+        typeof candidate.logoUrl === 'string' ? candidate.logoUrl.trim() : website.logoUrl;
+
+      const validatedSettings = websiteSettingsSchema.parse({
+        title: candidateTitle,
+        tagline: candidateTagline,
+        accentColor: candidateAccent,
+        logoUrl: candidateLogo,
+        siteSettings:
+          candidate.siteSettings && typeof candidate.siteSettings === 'object'
+            ? candidate.siteSettings
+            : undefined,
+      });
+
+      nextTitle = validatedSettings.title;
+      nextTagline = validatedSettings.tagline;
+      nextAccentColor = validatedSettings.accentColor;
+      nextLogoUrl = validatedSettings.logoUrl;
+      nextSiteSettings = normalizeWebsiteSiteSettings(
+        {
+          ...website.siteSettings,
+          ...(validatedSettings.siteSettings ?? {}),
+        },
+        nextTitle,
+        nextTagline,
+      );
+
+      if (
+        typeof candidate.templateId === 'string' &&
+        (WEBSITE_TEMPLATES as readonly string[]).includes(candidate.templateId)
+      ) {
+        nextTemplateId = candidate.templateId as WebsiteTemplateId;
+      }
+
+      if (Array.isArray(candidate.redirects)) {
+        const cleanedRedirects = normalizeWebsiteRedirects(candidate.redirects);
+        nextRedirects = websiteRedirectsSchema.parse(cleanedRedirects);
+      }
+    }
+
+    const effectiveHomeSlug = resolveHomePageSlug(nextPages, nextSiteSettings?.homePageSlug);
+    if (nextSiteSettings && nextSiteSettings.homePageSlug !== effectiveHomeSlug) {
+      nextSiteSettings = { ...nextSiteSettings, homePageSlug: effectiveHomeSlug };
+    }
+
+    const updated = await this.uow.websites.update(
+      website.id,
+      {
+        templateId: nextTemplateId,
+        title: nextTitle,
+        tagline: nextTagline,
+        accentColor: nextAccentColor,
+        logoUrl: nextLogoUrl,
+        pages: nextPages,
+        siteSettings: nextSiteSettings,
+        redirects: nextRedirects,
+        status: 'draft',
+      },
+      parsedInput.expectedVersion,
+    );
+
+    await this.enqueueWebsiteSync(updated.instanceId, updated.siteStatus);
+    await this.eventBus.emit({
+      type: 'website.imported',
+      module: 'websites',
+      actorUserId: user.id,
+      targetType: 'website',
+      targetId: updated.id,
+      summary: `Imported reusable website bundle into ${updated.title} (${mode})`,
+      metadata: { mode, pageCount: nextPages.length, version: updated.version },
     });
     return updated;
   }

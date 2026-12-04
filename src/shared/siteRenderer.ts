@@ -21,6 +21,7 @@ export interface RenderWebsiteOptions {
   bannerText?: string;
   sanitizeCustomHtml?: (rawHtml: string) => string;
   previewPageSwitchLinks?: boolean;
+  includeHiddenBlocks?: boolean;
 }
 
 interface ThemeToken {
@@ -440,12 +441,24 @@ function renderNewsletterForm(actionUrl: string, buttonLabel: string, heading: s
   </form>`;
 }
 
-function resolveSurfaceClass(block: WebsiteBlock, defaultMuted = false): string {
+function resolveSurfaceClass(block: Pick<WebsiteBlock, 'surface'>, defaultMuted = false): string {
   const s = block.surface ?? 'default';
   if (s === 'contrast') return 'section-contrast';
   if (s === 'accent') return 'section-accent';
   if (s === 'muted') return 'section-muted';
   return defaultMuted ? 'section-muted' : '';
+}
+
+function sanitizeAnchorId(raw?: string): string {
+  const cleaned = (raw ?? '').trim().toLowerCase();
+  if (!cleaned) return '';
+  return /^[a-z0-9][a-z0-9-]{0,62}[a-z0-9]?$/.test(cleaned) ? cleaned : '';
+}
+
+function resolvePaddingClass(block: WebsiteBlock): string {
+  if (block.padding === 'compact') return 'section-compact';
+  if (block.padding === 'spacious') return 'section-spacious';
+  return '';
 }
 
 function renderBlock(
@@ -467,6 +480,9 @@ function renderBlock(
     : '';
   const safeHeroImage = isSafeHttpsUrl(block.imageUrl);
   const alignClass = block.align === 'center' ? 'is-centered' : '';
+  const padClass = resolvePaddingClass(block);
+  const customAnchor = sanitizeAnchorId(block.anchorId);
+  const anchorAttr = customAnchor ? `id="${escapeHtml(customAnchor)}"` : '';
   const variant = (block.variant || '').trim();
 
   switch (block.type) {
@@ -481,7 +497,7 @@ function renderBlock(
           : '';
 
       if (isSplit) {
-        return `<section class="section hero ${surfaceCls}" ${labelledBy}>
+        return `<section class="section hero ${surfaceCls} ${padClass}" ${anchorAttr} ${labelledBy}>
           <div class="section-inner hero-split">
             <div class="hero-copy-col">
               ${eyebrow}
@@ -494,7 +510,7 @@ function renderBlock(
         </section>`;
       }
 
-      return `<section class="section hero ${surfaceCls} ${isCentered ? 'is-centered' : ''}" ${labelledBy}>
+      return `<section class="section hero ${surfaceCls} ${padClass} ${isCentered ? 'is-centered' : ''}" ${anchorAttr} ${labelledBy}>
         <div class="section-inner hero-inner">
           ${eyebrow}
           <h1 id="${sectionTitleId}">${escapeHtml(block.heading)}</h1>
@@ -508,7 +524,7 @@ function renderBlock(
     case 'bento-grid': {
       const surfaceCls = resolveSurfaceClass(block, false);
       const gridClass = variant === 'three-up' ? 'content-grid' : 'bento-grid';
-      return `<section class="section ${surfaceCls} ${alignClass}" ${labelledBy}><div class="section-inner">
+      return `<section class="section ${surfaceCls} ${padClass} ${alignClass}" ${anchorAttr} ${labelledBy}><div class="section-inner">
         <div class="section-head">${eyebrow}${sectionHeading}${body}</div>
         <div class="${gridClass}">${safeItems
           .map(
@@ -528,7 +544,7 @@ function renderBlock(
       const featuredFirst = variant === 'featured' && safeItems.length > 0;
       const lead = featuredFirst ? safeItems[0] : null;
       const rest = featuredFirst ? safeItems.slice(1) : safeItems;
-      return `<section class="section ${surfaceCls} ${alignClass}" ${labelledBy}><div class="section-inner">
+      return `<section class="section ${surfaceCls} ${padClass} ${alignClass}" ${anchorAttr} ${labelledBy}><div class="section-inner">
         <div class="section-head">${eyebrow}${sectionHeading}${body}</div>
         ${
           lead
@@ -566,7 +582,7 @@ function renderBlock(
     case 'gallery': {
       const surfaceCls = resolveSurfaceClass(block, false);
       const gridClass = variant === 'wide' ? 'gallery-wide-grid' : 'gallery-grid';
-      return `<section class="section ${surfaceCls} ${alignClass}" ${labelledBy}><div class="section-inner">
+      return `<section class="section ${surfaceCls} ${padClass} ${alignClass}" ${anchorAttr} ${labelledBy}><div class="section-inner">
         <div class="section-head">${eyebrow}${sectionHeading}${body}</div>
         <div class="${gridClass}">${safeItems
           .map(
@@ -585,7 +601,7 @@ function renderBlock(
 
     case 'logo-strip': {
       const surfaceCls = resolveSurfaceClass(block, false);
-      return `<section class="section section-compact logo-section ${surfaceCls}" ${labelledBy}>
+      return `<section class="section ${padClass || 'section-compact'} logo-section ${surfaceCls}" ${anchorAttr} ${labelledBy}>
         <div class="section-inner">${eyebrow}${sectionHeading}
           <ul class="logo-list">${safeItems.map((item) => `<li>${escapeHtml(item.title ?? '')}</li>`).join('')}</ul>
         </div>
@@ -594,7 +610,7 @@ function renderBlock(
 
     case 'feature-grid': {
       const surfaceCls = resolveSurfaceClass(block, false);
-      return `<section class="section ${surfaceCls} ${alignClass}" ${labelledBy}><div class="section-inner">
+      return `<section class="section ${surfaceCls} ${padClass} ${alignClass}" ${anchorAttr} ${labelledBy}><div class="section-inner">
         <div class="section-head">${eyebrow}${sectionHeading}${body}</div>
         <div class="content-grid">${safeItems
           .map(
@@ -611,7 +627,7 @@ function renderBlock(
 
     case 'stats': {
       const surfaceCls = resolveSurfaceClass(block, true);
-      return `<section class="section ${surfaceCls} ${alignClass}" ${labelledBy}><div class="section-inner">
+      return `<section class="section ${surfaceCls} ${padClass} ${alignClass}" ${anchorAttr} ${labelledBy}><div class="section-inner">
         <div class="section-head">${eyebrow}${sectionHeading}${body}</div>
         <div class="stats-grid">${safeItems
           .map(
@@ -632,14 +648,14 @@ function renderBlock(
         : renderEditorialFrame(block.imageAlt || block.eyebrow || block.heading, 'hero', index);
       const copyEl = `<div>${eyebrow}${sectionHeading}${body}${actions ? `<div class="hero-actions">${actions}</div>` : ''}</div>`;
       const mediaRight = variant === 'media-right';
-      return `<section class="section ${surfaceCls}" ${labelledBy}><div class="section-inner split-layout">
+      return `<section class="section ${surfaceCls} ${padClass}" ${anchorAttr} ${labelledBy}><div class="section-inner split-layout">
         ${mediaRight ? `${copyEl}${mediaEl}` : `${mediaEl}${copyEl}`}
       </div></section>`;
     }
 
     case 'comparison-table': {
       const surfaceCls = resolveSurfaceClass(block, false);
-      return `<section class="section ${surfaceCls} ${alignClass}" ${labelledBy}><div class="section-inner">
+      return `<section class="section ${surfaceCls} ${padClass} ${alignClass}" ${anchorAttr} ${labelledBy}><div class="section-inner">
         <div class="section-head">${eyebrow}${sectionHeading}${body}</div>
         <div class="table-wrap">
           <table class="compare-table">
@@ -672,7 +688,7 @@ function renderBlock(
 
     case 'timeline': {
       const surfaceCls = resolveSurfaceClass(block, false);
-      return `<section class="section ${surfaceCls} ${alignClass}" ${labelledBy}><div class="section-inner">
+      return `<section class="section ${surfaceCls} ${padClass} ${alignClass}" ${anchorAttr} ${labelledBy}><div class="section-inner">
         <div class="section-head">${eyebrow}${sectionHeading}${body}</div>
         <ol class="timeline-list">${safeItems
           .map((item, idx) => {
@@ -692,7 +708,7 @@ function renderBlock(
 
     case 'testimonials': {
       const surfaceCls = resolveSurfaceClass(block, true);
-      return `<section class="section ${surfaceCls} ${alignClass}" ${labelledBy}><div class="section-inner">
+      return `<section class="section ${surfaceCls} ${padClass} ${alignClass}" ${anchorAttr} ${labelledBy}><div class="section-inner">
         <div class="section-head">${eyebrow}${sectionHeading}${body}</div>
         <div class="content-grid">${safeItems
           .map(
@@ -707,7 +723,7 @@ function renderBlock(
 
     case 'case-studies': {
       const surfaceCls = resolveSurfaceClass(block, false);
-      return `<section class="section ${surfaceCls} ${alignClass}" ${labelledBy}><div class="section-inner">
+      return `<section class="section ${surfaceCls} ${padClass} ${alignClass}" ${anchorAttr} ${labelledBy}><div class="section-inner">
         <div class="section-head">${eyebrow}${sectionHeading}${body}</div>
         <div class="content-grid case-grid">${safeItems
           .map(
@@ -724,7 +740,7 @@ function renderBlock(
 
     case 'team': {
       const surfaceCls = resolveSurfaceClass(block, false);
-      return `<section class="section ${surfaceCls} ${alignClass}" ${labelledBy}><div class="section-inner">
+      return `<section class="section ${surfaceCls} ${padClass} ${alignClass}" ${anchorAttr} ${labelledBy}><div class="section-inner">
         <div class="section-head">${eyebrow}${sectionHeading}${body}</div>
         <div class="content-grid team-grid">${safeItems
           .map((item) => {
@@ -749,7 +765,7 @@ function renderBlock(
 
     case 'pricing': {
       const surfaceCls = resolveSurfaceClass(block, true);
-      return `<section class="section ${surfaceCls} ${alignClass}" ${labelledBy}><div class="section-inner">
+      return `<section class="section ${surfaceCls} ${padClass} ${alignClass}" ${anchorAttr} ${labelledBy}><div class="section-inner">
         <div class="section-head">${eyebrow}${sectionHeading}${body}</div>
         <div class="content-grid pricing-grid">${safeItems
           .map(
@@ -779,7 +795,7 @@ function renderBlock(
               <p>Paste a YouTube, Vimeo, or HTTPS MP4 URL in Studio to stream directly here.</p>
             </div>
           </div>`;
-      return `<section class="section ${surfaceCls} ${alignClass}" ${labelledBy}><div class="section-inner">
+      return `<section class="section ${surfaceCls} ${padClass} ${alignClass}" ${anchorAttr} ${labelledBy}><div class="section-inner">
         <div class="section-head">${eyebrow}${sectionHeading}${body}</div>
         <div class="video-frame">${mediaSlot}</div>
         ${actions ? `<div class="hero-actions">${actions}</div>` : ''}
@@ -788,7 +804,8 @@ function renderBlock(
 
     case 'faq': {
       const surfaceCls = resolveSurfaceClass(block, false);
-      return `<section class="section ${surfaceCls}" id="faq" ${labelledBy}><div class="section-inner faq-layout">
+      const faqId = customAnchor || 'faq';
+      return `<section class="section ${surfaceCls} ${padClass}" id="${escapeHtml(faqId)}" ${labelledBy}><div class="section-inner faq-layout">
         <div>${eyebrow}${sectionHeading}${body}</div>
         <div class="faq-list">${safeItems
           .map(
@@ -803,7 +820,7 @@ function renderBlock(
 
     case 'newsletter': {
       const surfaceCls = resolveSurfaceClass(block, true);
-      return `<section class="section ${surfaceCls} ${alignClass}" ${labelledBy}><div class="section-inner newsletter-inner">
+      return `<section class="section ${surfaceCls} ${padClass} ${alignClass}" ${anchorAttr} ${labelledBy}><div class="section-inner newsletter-inner">
         ${eyebrow}${sectionHeading}${body}
         ${renderNewsletterForm(inquiryAction, block.ctaLabel || 'Subscribe', block.heading)}
       </div></section>`;
@@ -811,14 +828,15 @@ function renderBlock(
 
     case 'cta': {
       const surfaceCls = resolveSurfaceClass(block, false) || 'section-contrast';
-      return `<section class="section cta-section ${surfaceCls}" ${labelledBy}><div class="section-inner cta-inner">
+      return `<section class="section cta-section ${surfaceCls} ${padClass}" ${anchorAttr} ${labelledBy}><div class="section-inner cta-inner">
         ${eyebrow}${sectionHeading}${body}${actions ? `<div class="hero-actions hero-actions-centered">${actions}</div>` : ''}
       </div></section>`;
     }
 
     case 'contact': {
       const surfaceCls = resolveSurfaceClass(block, true);
-      return `<section class="section ${surfaceCls}" id="inquiry" ${labelledBy}><div class="section-inner contact-layout">
+      const inquiryId = customAnchor || 'inquiry';
+      return `<section class="section ${surfaceCls} ${padClass}" id="${escapeHtml(inquiryId)}" ${labelledBy}><div class="section-inner contact-layout">
         <div>${eyebrow}${sectionHeading}${body}${block.ctaHref && block.ctaHref !== '#inquiry' && actions ? `<div class="hero-actions">${actions}</div>` : ''}</div>
         <div class="contact-card">${renderInquiryForm(inquiryAction, block.ctaLabel || 'Submit inquiry')}</div>
       </div></section>`;
@@ -826,7 +844,7 @@ function renderBlock(
 
     case 'custom-content': {
       const surfaceCls = resolveSurfaceClass(block, false);
-      return `<section class="section ${surfaceCls}">${sanitizeCustomHtml(block.customHtml || block.body || '')}</section>`;
+      return `<section class="section ${surfaceCls} ${padClass}" ${anchorAttr}>${sanitizeCustomHtml(block.customHtml || block.body || '')}</section>`;
     }
 
     default:
@@ -846,6 +864,34 @@ function renderAnalyticsHead(settings: WebsiteSiteSettings): string {
     return `<script defer data-domain="${escapeHtml(raw)}" src="https://plausible.io/js/script.js"></script>`;
   }
   return '';
+}
+
+const SOCIAL_LABELS: Record<string, string> = {
+  linkedin: 'LinkedIn',
+  x: 'X',
+  github: 'GitHub',
+  youtube: 'YouTube',
+  instagram: 'Instagram',
+  website: 'Website',
+};
+
+function renderJsonLdHead(website: Website, hostname: string): string {
+  const safeLogo = isSafeHttpsUrl(website.logoUrl);
+  const resolvedLogo = safeLogo
+    ? safeLogo.startsWith('/')
+      ? `https://${hostname}${safeLogo}`
+      : safeLogo
+    : undefined;
+  const payload = {
+    '@context': 'https://schema.org',
+    '@type': 'Organization',
+    name: website.title,
+    url: `https://${hostname}`,
+    ...(website.tagline ? { description: website.tagline } : {}),
+    ...(resolvedLogo ? { logo: resolvedLogo } : {}),
+  };
+  const json = JSON.stringify(payload).replace(/</g, '\\u003c');
+  return `<script type="application/ld+json">${json}</script>`;
 }
 
 export function renderSharedWebsitePage(
@@ -880,41 +926,77 @@ export function renderSharedWebsitePage(
   const canonicalPath = safePage.slug === homeSlug ? '/' : `/${encodeURIComponent(safePage.slug)}`;
   const homeHref = options.previewPageSwitchLinks ? '#preview-home' : basePath || '/';
 
-  const pageNavLinks = pages
-    .map((entry) => {
-      const href = options.previewPageSwitchLinks
-        ? `#page-${encodeURIComponent(entry.slug)}`
-        : entry.slug === homeSlug
-          ? homeHref
-          : `${basePath}/${encodeURIComponent(entry.slug)}`;
-      const current = entry.slug === safePage.slug ? 'aria-current="page"' : '';
-      return `<a href="${href}" ${current}>${escapeHtml(entry.title)}</a>`;
-    })
-    .join('');
+  const showAnnouncement = Boolean(
+    settings.announcementEnabled && settings.announcementText && !safePage.hideAnnouncement,
+  );
+  const showHeader = settings.showHeader !== false && !safePage.hideHeader;
+  const showFooter = settings.showFooter !== false && !safePage.hideFooter;
+  const showPreFooter = Boolean(
+    settings.preFooterEnabled && settings.preFooterHeading && !safePage.hidePreFooter,
+  );
 
-  const customNavLinks = settings.customNavLinks
-    .map((link) => {
-      const href = resolveSiteHref(link.href, basePath, homeSlug);
-      const ext = link.external ? ' target="_blank" rel="noopener noreferrer"' : '';
-      return `<a href="${escapeHtml(href)}"${ext}>${escapeHtml(link.label)}</a>`;
-    })
-    .join('');
+  const navMode = settings.headerNavMode ?? 'pages-and-custom';
+  const pageNavLinks =
+    navMode === 'custom-only'
+      ? ''
+      : pages
+          .filter((entry) => !entry.hideInNav)
+          .map((entry) => {
+            const href = options.previewPageSwitchLinks
+              ? `#page-${encodeURIComponent(entry.slug)}`
+              : entry.slug === homeSlug
+                ? homeHref
+                : `${basePath}/${encodeURIComponent(entry.slug)}`;
+            const current = entry.slug === safePage.slug ? 'aria-current="page"' : '';
+            return `<a href="${href}" ${current}>${escapeHtml(entry.title)}</a>`;
+          })
+          .join('');
 
-  const headerCtaHtml =
+  const customNavLinks =
+    navMode === 'pages-only'
+      ? ''
+      : settings.customNavLinks
+          .map((link) => {
+            const href = resolveSiteHref(link.href, basePath, homeSlug);
+            const ext = link.external ? ' target="_blank" rel="noopener noreferrer"' : '';
+            return `<a href="${escapeHtml(href)}"${ext}>${escapeHtml(link.label)}</a>`;
+          })
+          .join('');
+
+  const hasNavLinks = Boolean(pageNavLinks || customNavLinks);
+
+  const primaryHeaderCta =
     settings.showHeaderCta && settings.headerCtaLabel && settings.headerCtaHref
       ? renderLink(settings.headerCtaLabel, settings.headerCtaHref, 'button button-sm header-cta', basePath, homeSlug)
       : '';
-
-  const logo = isSafeHttpsUrl(website.logoUrl)
-    ? `<img class="brand-logo" src="${escapeHtml(website.logoUrl)}" alt="${escapeHtml(website.title)} logo" onerror="this.style.display='none'">`
-    : '';
-
-  const announcementHtml =
-    settings.announcementEnabled && settings.announcementText
-      ? settings.announcementHref
-        ? `<div class="announcement-bar"><a href="${escapeHtml(resolveSiteHref(settings.announcementHref, basePath, homeSlug))}">${escapeHtml(settings.announcementText)}</a></div>`
-        : `<div class="announcement-bar">${escapeHtml(settings.announcementText)}</div>`
+  const secondaryHeaderCta =
+    settings.headerSecondaryCtaLabel && settings.headerSecondaryCtaHref
+      ? renderLink(
+          settings.headerSecondaryCtaLabel,
+          settings.headerSecondaryCtaHref,
+          'button button-secondary button-sm header-cta',
+          basePath,
+          homeSlug,
+        )
       : '';
+  const headerActionsHtml =
+    primaryHeaderCta || secondaryHeaderCta
+      ? `<div class="header-actions">${secondaryHeaderCta}${primaryHeaderCta}</div>`
+      : '';
+
+  const rawLogoUrl = isSafeHttpsUrl(website.logoUrl);
+  const logoImg =
+    settings.headerShowLogo !== false && rawLogoUrl
+      ? `<img class="brand-logo" src="${escapeHtml(rawLogoUrl)}" alt="${escapeHtml(website.title)} logo" onerror="this.style.display='none'">`
+      : '';
+  const showBrandText = settings.headerShowTitle !== false || !logoImg;
+  const brandLabelHtml = showBrandText ? `<span>${escapeHtml(website.title)}</span>` : '';
+
+  const announcementHtml = showAnnouncement
+    ? settings.announcementHref
+      ? `<div class="announcement-bar"><a href="${escapeHtml(resolveSiteHref(settings.announcementHref, basePath, homeSlug))}">${escapeHtml(settings.announcementText)}</a></div>`
+      : `<div class="announcement-bar">${escapeHtml(settings.announcementText)}</div>`
+    : '';
 
   const bannerMsg =
     options.bannerText ??
@@ -932,7 +1014,29 @@ export function renderSharedWebsitePage(
         ? 'position: static; border-bottom: none;'
         : 'position: static; border-bottom: 1px solid var(--line);';
 
-  const blockCustomCss = (safePage.blocks ?? [])
+  const headerLayoutCls =
+    settings.headerLayout === 'centered'
+      ? 'site-header-centered'
+      : settings.headerLayout === 'split'
+        ? 'site-header-split'
+        : 'site-header-left';
+
+  const headerHtml = showHeader
+    ? `<header class="site-header ${headerLayoutCls}">
+    <div class="header-left">
+      <a class="brand" href="${homeHref}" aria-label="${escapeHtml(website.title)}">${logoImg}${brandLabelHtml}</a>
+      ${hasNavLinks ? `<button class="nav-toggle" type="button" data-mobile-nav-toggle="true" aria-expanded="false" aria-controls="site-nav-menu" aria-label="Toggle navigation menu"><span></span><span></span><span></span></button>` : ''}
+    </div>
+    ${hasNavLinks ? `<nav id="site-nav-menu" class="site-nav" aria-label="Main navigation">${pageNavLinks}${customNavLinks}</nav>` : ''}
+    ${headerActionsHtml}
+  </header>`
+    : '';
+
+  const visibleBlocks = (safePage.blocks ?? []).filter(
+    (blk) => options.includeHiddenBlocks || !blk.hidden,
+  );
+
+  const blockCustomCss = visibleBlocks
     .map((b) => (b.customCss && isSafeCustomCss(b.customCss) ? b.customCss : ''))
     .filter(Boolean)
     .join('\n');
@@ -944,6 +1048,38 @@ export function renderSharedWebsitePage(
     ? `${basePath}/inquiry`
     : `/api/public/websites/${encodeURIComponent(website.id)}/inquiries`;
 
+  const preFooterSurfaceCls =
+    resolveSurfaceClass({ surface: settings.preFooterSurface ?? 'contrast' }, false) ||
+    'section-contrast';
+  const preFooterPrimary =
+    settings.preFooterCtaLabel && settings.preFooterCtaHref
+      ? renderLink(settings.preFooterCtaLabel, settings.preFooterCtaHref, 'button', basePath, homeSlug)
+      : '';
+  const preFooterSecondary =
+    settings.preFooterSecondaryCtaLabel && settings.preFooterSecondaryCtaHref
+      ? renderLink(
+          settings.preFooterSecondaryCtaLabel,
+          settings.preFooterSecondaryCtaHref,
+          'button button-secondary',
+          basePath,
+          homeSlug,
+        )
+      : '';
+  const preFooterHtml = showPreFooter
+    ? `<section class="section pre-footer ${preFooterSurfaceCls}" aria-labelledby="prefooter-heading">
+    <div class="section-inner cta-inner">
+      ${settings.preFooterEyebrow ? `<p class="eyebrow">${escapeHtml(settings.preFooterEyebrow)}</p>` : ''}
+      <h2 id="prefooter-heading">${escapeHtml(settings.preFooterHeading ?? '')}</h2>
+      ${settings.preFooterBody ? `<p class="section-copy">${escapeHtml(settings.preFooterBody)}</p>` : ''}
+      ${
+        preFooterPrimary || preFooterSecondary
+          ? `<div class="hero-actions hero-actions-centered"><div class="action-row">${preFooterPrimary}${preFooterSecondary}</div></div>`
+          : ''
+      }
+    </div>
+  </section>`
+    : '';
+
   const footerText =
     settings.footerText.trim() ||
     `${website.title}${website.tagline ? ` · ${website.tagline}` : ''}`;
@@ -954,6 +1090,87 @@ export function renderSharedWebsitePage(
       return `<a href="${escapeHtml(href)}"${ext}>${escapeHtml(link.label)}</a>`;
     })
     .join('');
+
+  const socialLinksHtml = (settings.footerSocialLinks ?? [])
+    .map((soc) => {
+      const label = soc.label?.trim() || SOCIAL_LABELS[soc.platform] || soc.platform;
+      return `<a href="${escapeHtml(soc.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`;
+    })
+    .join('');
+
+  const footerCols = settings.footerColumns ?? [];
+  const footerLayout = settings.footerLayout ?? 'simple';
+  let footerHtml = '';
+  if (showFooter) {
+    if (footerLayout === 'columns') {
+      const colsHtml = footerCols
+        .map(
+          (col) => `<div class="footer-col">
+        <h3>${escapeHtml(col.heading)}</h3>
+        <ul>${col.links
+          .map((link) => {
+            const href = resolveSiteHref(link.href, basePath, homeSlug);
+            const ext = link.external ? ' target="_blank" rel="noopener noreferrer"' : '';
+            return `<li><a href="${escapeHtml(href)}"${ext}>${escapeHtml(link.label)}</a></li>`;
+          })
+          .join('')}</ul>
+      </div>`,
+        )
+        .join('');
+      const brandDesc = settings.footerDescription?.trim()
+        ? `<p class="footer-brand-desc">${escapeHtml(settings.footerDescription.trim())}</p>`
+        : '';
+      const miniNewsletter = settings.footerShowNewsletter
+        ? `<div class="footer-newsletter">
+            <p class="footer-newsletter-label">Stay updated</p>
+            ${renderNewsletterForm(inquiryAction, 'Subscribe', `${website.title} Footer`)}
+          </div>`
+        : '';
+      footerHtml = `<footer class="site-footer site-footer-columns">
+    <div class="footer-columns-shell">
+      <div class="footer-brand-col">
+        <a class="brand" href="${homeHref}">${logoImg}<span>${escapeHtml(website.title)}</span></a>
+        ${brandDesc}
+        ${socialLinksHtml ? `<div class="footer-social">${socialLinksHtml}</div>` : ''}
+        ${miniNewsletter}
+      </div>
+      ${colsHtml ? `<div class="footer-cols-grid">${colsHtml}</div>` : ''}
+    </div>
+    <div class="footer-bottom-bar">
+      <p style="margin:0">${escapeHtml(footerText)}</p>
+      ${footerLinksHtml ? `<nav class="footer-links" aria-label="Footer links">${footerLinksHtml}</nav>` : ''}
+    </div>
+  </footer>`;
+    } else if (footerLayout === 'centered') {
+      footerHtml = `<footer class="site-footer site-footer-centered">
+    <div class="footer-centered-inner">
+      <a class="brand" href="${homeHref}">${logoImg}<span>${escapeHtml(website.title)}</span></a>
+      ${settings.footerDescription?.trim() ? `<p class="footer-brand-desc">${escapeHtml(settings.footerDescription.trim())}</p>` : ''}
+      ${footerLinksHtml ? `<nav class="footer-links" aria-label="Footer links">${footerLinksHtml}</nav>` : ''}
+      ${socialLinksHtml ? `<div class="footer-social">${socialLinksHtml}</div>` : ''}
+      <p style="margin:0">${escapeHtml(footerText)}</p>
+    </div>
+  </footer>`;
+    } else {
+      footerHtml = `<footer class="site-footer">
+    <div class="footer-inner">
+      <p style="margin:0">${escapeHtml(footerText)}</p>
+      ${footerLinksHtml || socialLinksHtml ? `<div class="footer-links">${footerLinksHtml}${socialLinksHtml}</div>` : ''}
+    </div>
+  </footer>`;
+    }
+  }
+
+  const backToTopHtml = settings.showBackToTop
+    ? `<a class="back-to-top" href="#top" aria-label="Back to top">↑</a>`
+    : '';
+  const cookieBannerHtml =
+    settings.cookieBannerEnabled && settings.cookieBannerText
+      ? `<div class="cookie-banner" role="region" aria-label="Cookie notice" data-cookie-banner="true">
+    <p>${escapeHtml(settings.cookieBannerText)}</p>
+    <button type="button" class="button button-sm" data-cookie-accept="true">Got it</button>
+  </div>`
+      : '';
 
   const safeFavicon = isSafeHttpsUrl(settings.faviconUrl);
   const faviconTag = safeFavicon
@@ -969,6 +1186,7 @@ export function renderSharedWebsitePage(
     ? `\n  <meta property="og:image" content="${escapeHtml(resolvedOgImage)}">`
     : '';
   const analyticsTags = renderAnalyticsHead(settings);
+  const jsonLdTag = renderJsonLdHead(website, hostname);
 
   return `<!doctype html>
 <html lang="en">
@@ -985,6 +1203,7 @@ export function renderSharedWebsitePage(
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=${font.googleQuery}&display=swap">
+  ${jsonLdTag}
   ${analyticsTags}
   <style>
     :root {
@@ -1010,6 +1229,7 @@ export function renderSharedWebsitePage(
       --radius-btn: ${btnRadius};
     }
     * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
     html, body { overflow-x: hidden; }
     body { margin: 0; color: var(--ink); background: var(--bg); font: 16px/1.65 var(--font-body); -webkit-font-smoothing: antialiased; }
     a { color: inherit; }
@@ -1017,16 +1237,23 @@ export function renderSharedWebsitePage(
     .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); border: 0; }
     .announcement-bar { padding: .5rem 1rem; background: var(--brand); color: var(--brand-ink); font-size: .82rem; font-weight: 600; text-align: center; }
     .announcement-bar a { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
-    .site-header { ${headerStyleCss} z-index: 20; display: flex; align-items: center; justify-content: space-between; gap: 1rem 1.5rem; padding: .9rem clamp(1rem, 4vw, 2.25rem); background: var(--header-bg); backdrop-filter: blur(10px); }
-    .header-left { display: flex; align-items: center; gap: 1rem 1.75rem; flex-wrap: wrap; min-width: 0; }
+    .site-header { ${headerStyleCss} z-index: 20; display: flex; align-items: center; justify-content: space-between; gap: 1rem 1.75rem; padding: .9rem clamp(1rem, 4vw, 2.25rem); background: var(--header-bg); backdrop-filter: blur(10px); }
+    .header-left { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-width: 0; }
     .brand { display: inline-flex; align-items: center; gap: .65rem; font-family: var(--font-display); font-weight: 700; font-size: 1.04rem; letter-spacing: -.01em; text-decoration: none; min-width: 0; white-space: nowrap; }
     .brand-logo { width: 28px; height: 28px; object-fit: contain; border-radius: 6px; flex-shrink: 0; }
-    .site-nav { display: flex; align-items: center; gap: .4rem 1.3rem; flex-wrap: wrap; }
+    .site-nav { display: flex; align-items: center; gap: .4rem 1.35rem; flex-wrap: wrap; }
+    .site-header-left .site-nav { margin-right: auto; }
+    .site-header-centered .site-nav { margin-left: auto; margin-right: auto; }
+    .site-header-split .site-nav { margin-left: auto; }
+    .header-actions { display: flex; align-items: center; gap: .6rem; flex-shrink: 0; }
+    .nav-toggle { display: none; width: 38px; height: 38px; border: 1px solid var(--line); border-radius: var(--radius-input); background: transparent; cursor: pointer; padding: 0; align-items: center; justify-content: center; flex-direction: column; gap: 4px; }
+    .nav-toggle span { display: block; width: 16px; height: 1.5px; background: var(--ink); }
     .site-nav a { color: var(--muted); font-size: .9rem; font-weight: 500; text-decoration: none; padding: .35rem .15rem; min-height: 36px; display: inline-flex; align-items: center; white-space: nowrap; transition: color .15s ease; }
     .site-nav a:hover, .site-nav a[aria-current="page"] { color: var(--ink); }
     .site-nav a[aria-current="page"] { font-weight: 650; }
-    .section { padding: clamp(3rem, 6.5vw, 5.75rem) clamp(1rem, 4vw, 2rem); }
+    .section { padding: clamp(3rem, 6.5vw, 5.75rem) clamp(1rem, 4vw, 2rem); scroll-margin-top: 72px; }
     .section-compact { padding-top: 2.25rem; padding-bottom: 2.25rem; }
+    .section-spacious { padding-top: clamp(4.5rem, 9vw, 8rem); padding-bottom: clamp(4.5rem, 9vw, 8rem); }
     .section-muted { background: var(--soft); }
     .section-contrast { background: var(--cta-bg); color: var(--cta-ink); --surface: var(--cta-surface); --line: var(--cta-line); --muted: var(--cta-muted); --ink: var(--cta-ink); }
     .section-accent { background: var(--brand); color: var(--brand-ink); --muted: var(--brand-ink); --ink: var(--brand-ink); --line: rgba(255,255,255,.22); --surface: rgba(255,255,255,.08); }
@@ -1145,54 +1372,99 @@ export function renderSharedWebsitePage(
     .section-contrast .inquiry-feedback, .section-accent .inquiry-feedback { color: inherit; }
     .site-footer { border-top: 1px solid var(--line); padding: 2.25rem clamp(1rem, 4vw, 2rem); color: var(--muted); font-size: .85rem; }
     .footer-inner { width: min(100%, 1120px); margin: 0 auto; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem; }
+    .footer-columns-shell { width: min(100%, 1120px); margin: 0 auto; display: grid; grid-template-columns: minmax(220px, 1.15fr) minmax(0, 2fr); gap: 2.5rem; padding-bottom: 2rem; border-bottom: 1px solid var(--line); }
+    .footer-brand-col { display: flex; flex-direction: column; gap: .9rem; }
+    .footer-brand-desc { margin: 0; max-width: 34ch; color: var(--muted); font-size: .88rem; }
+    .footer-cols-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 135px), 1fr)); gap: 1.5rem; }
+    .footer-col h3 { font-size: .78rem; text-transform: uppercase; letter-spacing: .08em; color: var(--ink); margin: 0 0 .75rem; }
+    .footer-col ul { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: .5rem; }
+    .footer-col a { text-decoration: none; color: var(--muted); font-size: .86rem; }
+    .footer-col a:hover { color: var(--ink); }
+    .footer-newsletter .newsletter-form { margin-top: .5rem; }
+    .footer-newsletter-label { margin: 0; font-size: .78rem; font-weight: 650; color: var(--ink); }
+    .footer-newsletter .newsletter-row { justify-content: flex-start; }
+    .footer-social { display: flex; flex-wrap: wrap; gap: .6rem 1rem; font-size: .82rem; font-weight: 600; }
+    .footer-social a { text-decoration: none; color: var(--ink); opacity: .78; }
+    .footer-social a:hover { opacity: 1; }
+    .footer-bottom-bar { width: min(100%, 1120px); margin: 1.4rem auto 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem; }
+    .footer-centered-inner { width: min(100%, 760px); margin: 0 auto; display: flex; flex-direction: column; align-items: center; text-align: center; gap: 1rem; }
     .footer-links { display: flex; flex-wrap: wrap; gap: .75rem 1.35rem; }
     .footer-links a { text-decoration: none; color: var(--muted); }
     .footer-links a:hover { color: var(--ink); }
+    .back-to-top { position: fixed; right: 1.25rem; bottom: 1.25rem; z-index: 30; width: 40px; height: 40px; border-radius: var(--radius-btn); border: 1px solid var(--line); background: var(--surface); color: var(--ink); display: inline-flex; align-items: center; justify-content: center; text-decoration: none; font-weight: 700; box-shadow: 0 6px 18px rgba(0,0,0,.08); }
+    .cookie-banner { position: fixed; left: 1rem; right: 1rem; bottom: 1rem; max-width: 560px; margin: 0 auto; z-index: 40; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem 1rem; padding: .9rem 1.1rem; border-radius: var(--radius-card); border: 1px solid var(--line); background: var(--surface); color: var(--ink); box-shadow: 0 12px 32px rgba(0,0,0,.14); font-size: .84rem; }
+    .cookie-banner p { margin: 0; flex: 1 1 260px; color: var(--muted); }
     .preview-banner { padding: .65rem 1rem; background: #fff3d3; color: #624500; font-size: .82rem; font-weight: 600; text-align: center; }
+    .preview-hidden-block { position: relative; opacity: .52; outline: 2px dashed #94a3b8; outline-offset: -4px; }
+    .preview-hidden-label { position: sticky; top: 8px; z-index: 15; display: inline-block; margin: .65rem 1rem 0; padding: .25rem .65rem; font-size: .72rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; background: #0f172a; color: #f8fafc; border-radius: 6px; }
     @media (max-width: 860px) {
-      .hero-split, .product-featured, .gallery-grid, .bento-grid { grid-template-columns: 1fr; }
+      .hero-split, .product-featured, .gallery-grid, .bento-grid, .footer-columns-shell { grid-template-columns: 1fr; }
       .bento-span-2, .gallery-lead { grid-column: span 1; }
+      .site-header { flex-wrap: wrap; }
+      .header-left { width: 100%; }
+      .nav-toggle { display: inline-flex; }
+      .site-nav { display: none; width: 100%; flex-direction: column; align-items: flex-start; padding-top: .5rem; border-top: 1px solid var(--line); }
+      .site-header.is-nav-open .site-nav { display: flex; }
+      .site-header-left .site-nav, .site-header-centered .site-nav, .site-header-split .site-nav { margin: 0; }
     }
     @media (max-width: 720px) {
-      .site-header { position: static; flex-direction: column; align-items: stretch; }
-      .header-left { flex-direction: column; align-items: flex-start; gap: .5rem; }
-      .site-nav { width: 100%; gap: .25rem .9rem; }
-      .header-cta { width: 100%; }
+      .site-header { position: static; }
+      .header-actions { width: 100%; flex-wrap: wrap; }
+      .header-cta { flex: 1; }
       .split-layout, .contact-layout, .faq-layout, .inquiry-grid { grid-template-columns: 1fr; }
       .action-row .button { width: 100%; max-width: 340px; }
-      .footer-inner { flex-direction: column; text-align: center; }
+      .footer-inner, .footer-bottom-bar { flex-direction: column; text-align: center; }
     }
     ${extraCss}
   </style>
 </head>
 <body>
+  <div id="top"></div>
   ${previewBanner}
   ${announcementHtml}
-  <header class="site-header">
-    <div class="header-left">
-      <a class="brand" href="${homeHref}">${logo}<span>${escapeHtml(website.title)}</span></a>
-      <nav class="site-nav" aria-label="Main navigation">${pageNavLinks}${customNavLinks}</nav>
-    </div>
-    ${headerCtaHtml}
-  </header>
+  ${headerHtml}
   <main data-website-page="${escapeHtml(safePage.slug)}">
-    ${(safePage.blocks ?? [])
-      .map((blk, idx) =>
-        renderBlock(blk, idx, basePath, homeSlug, inquiryAction, sanitizeCustomHtml),
-      )
+    ${visibleBlocks
+      .map((blk, idx) => {
+        const rendered = renderBlock(blk, idx, basePath, homeSlug, inquiryAction, sanitizeCustomHtml);
+        if (blk.hidden && options.includeHiddenBlocks && rendered) {
+          return `<div class="preview-hidden-block" data-hidden-block="true"><div class="preview-hidden-label">Hidden Block · Excluded from live site</div>${rendered}</div>`;
+        }
+        return rendered;
+      })
       .join('')}
   </main>
-  <footer class="site-footer">
-    <div class="footer-inner">
-      <p style="margin:0">${escapeHtml(footerText)}</p>
-      ${footerLinksHtml ? `<nav class="footer-links" aria-label="Footer links">${footerLinksHtml}</nav>` : ''}
-    </div>
-  </footer>
+  ${preFooterHtml}
+  ${footerHtml}
+  ${backToTopHtml}
+  ${cookieBannerHtml}
   ${
     options.previewPageSwitchLinks
       ? ''
       : `<script>
     (function(){
+      var toggle = document.querySelector('[data-mobile-nav-toggle="true"]');
+      var header = toggle && toggle.closest('header');
+      if (toggle && header) {
+        toggle.addEventListener('click', function() {
+          var open = header.classList.toggle('is-nav-open');
+          toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+        });
+      }
+      var cookieBanner = document.querySelector('[data-cookie-banner="true"]');
+      var cookieBtn = document.querySelector('[data-cookie-accept="true"]');
+      var cookieKey = ${JSON.stringify(`erpnext_cookie_ok_${website.slug}`)};
+      if (cookieBanner) {
+        try {
+          if (localStorage.getItem(cookieKey) === '1') cookieBanner.style.display = 'none';
+        } catch (e) {}
+        if (cookieBtn) {
+          cookieBtn.addEventListener('click', function() {
+            cookieBanner.style.display = 'none';
+            try { localStorage.setItem(cookieKey, '1'); } catch (e) {}
+          });
+        }
+      }
       var forms = document.querySelectorAll('form[data-inquiry-form="true"]');
       for (var i = 0; i < forms.length; i++) {
         forms[i].addEventListener('submit', function(ev) {

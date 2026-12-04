@@ -1,11 +1,13 @@
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import type { DomainEventBus } from '../core/eventBus.js';
 import type { UnitOfWork } from '../repositories/interfaces.js';
 import type { BenchClient } from './bench.js';
 import type { DomainIngress } from './domainIngress.js';
 
 export interface SelfHealOptions {
   uow: UnitOfWork;
+  eventBus?: DomainEventBus;
   bench?: BenchClient;
   domainIngress?: DomainIngress;
   maxAttempts: number;
@@ -18,6 +20,7 @@ export interface SelfHealReport {
   healedInstances: number;
   healedWebsites: number;
   healedBackups: number;
+  scheduledBackups: number;
   reconciledRoutes: number;
 }
 
@@ -25,7 +28,8 @@ export interface SelfHealReport {
  * Self-healing supervisor pass executed on worker startup and periodically thereafter.
  *
  * Recovers interrupted jobs, re-queues orphaned transitional workspaces/websites/aliases,
- * cleans up stuck backup entries, and repairs Bench symlinks + Traefik ingress route files.
+ * cleans up stuck backup entries, dispatches due scheduled backups, and repairs Bench
+ * symlinks + Traefik ingress route files.
  */
 export async function runSelfHealingPass(
   opts: SelfHealOptions,
@@ -36,6 +40,7 @@ export async function runSelfHealingPass(
     healedInstances: 0,
     healedWebsites: 0,
     healedBackups: 0,
+    scheduledBackups: 0,
     reconciledRoutes: 0,
   };
 
@@ -60,11 +65,12 @@ export async function runSelfHealingPass(
       .catch(() => 0);
   }
 
-  const [instances, websites, jobs, backups] = await Promise.all([
+  const [instances, websites, jobs, backups, backupSettings] = await Promise.all([
     opts.uow.instances.listAll(),
     opts.uow.websites.listAll(),
     opts.uow.jobs.listAll(),
     opts.uow.backups.listAllSiteBackups(),
+    opts.uow.backups.getSiteBackupSettings().catch(() => null),
   ]);
 
   const activeJobs = jobs.filter((j) => j.status === 'queued' || j.status === 'running');
@@ -199,6 +205,59 @@ export async function runSelfHealingPass(
         })
         .catch(() => undefined);
       report.healedBackups += 1;
+    }
+  }
+
+  // 3b) Trigger due automatic scheduled backups across ready workspaces
+  if (
+    backupSettings &&
+    backupSettings.automaticEnabled &&
+    backupSettings.nextRunAt &&
+    Number.isFinite(Date.parse(backupSettings.nextRunAt)) &&
+    Date.parse(backupSettings.nextRunAt) <= now.getTime()
+  ) {
+    // Advance nextRunAt first to prevent double-triggering across overlapping intervals
+    await opts.uow.backups
+      .updateSiteBackupSettings(
+        {
+          automaticEnabled: backupSettings.automaticEnabled,
+          intervalHours: backupSettings.intervalHours,
+          s3Endpoint: backupSettings.s3Endpoint,
+          s3Bucket: backupSettings.s3Bucket,
+          s3Region: backupSettings.s3Region,
+        },
+        now,
+        undefined,
+      )
+      .catch(() => undefined);
+
+    for (const inst of instances) {
+      if (inst.status !== 'ready') continue;
+      if (activeJobKeys.has(`${inst.id}:backup`)) continue;
+      const siteBackup = await opts.uow.backups.createSiteBackup({
+        siteName: inst.siteName,
+        hostname: inst.hostname,
+        createdByUserId: null,
+      });
+      await opts.uow.jobs.enqueue({
+        instanceId: inst.id,
+        type: 'backup',
+        siteBackupId: siteBackup.id,
+        maxAttempts: opts.maxAttempts,
+      });
+      activeJobKeys.add(`${inst.id}:backup`);
+      report.scheduledBackups += 1;
+      if (opts.eventBus) {
+        await opts.eventBus.emit({
+          type: 'backup.queued',
+          module: 'backups',
+          actorUserId: inst.ownerUserId,
+          targetType: 'site-backup',
+          targetId: siteBackup.id,
+          summary: `Queued scheduled automatic backup for ${inst.siteName}`,
+          metadata: { instanceId: inst.id, siteName: inst.siteName, scheduled: true },
+        });
+      }
     }
   }
 

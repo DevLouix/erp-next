@@ -12,6 +12,7 @@ import {
 } from '@aws-sdk/client-s3';
 import type {
   FrappeSiteFileEntry,
+  Instance,
   ScopedStorageExport,
   SiteBackupSettings,
   StorageBackendKind,
@@ -412,17 +413,57 @@ export class StorageService {
     return item;
   }
 
-  private async adjustWorkspaceUsage(instanceId: string, deltaBytes: number): Promise<void> {
+  async recalculateInstanceStorage(instanceId: string): Promise<{
+    instance: Instance | null;
+    storageBytes: number;
+    storageUsedGb: number;
+  }> {
     const instance = await this.uow.instances.findById(instanceId);
-    if (!instance) return;
-    const deltaGb = deltaBytes / (1024 * 1024 * 1024);
-    const nextUsed = Math.max(0.01, Number((instance.resources.storageUsedGb + deltaGb).toFixed(3)));
-    await this.uow.instances.update(instance.id, {
+    if (!instance) {
+      return { instance: null, storageBytes: 0, storageUsedGb: 0 };
+    }
+    const [allObjects, siteBackups] = await Promise.all([
+      this.readAllMetadata(),
+      this.uow.backups.listSiteBackupsBySiteName(instance.siteName),
+    ]);
+    const vaultBytes = allObjects
+      .filter((o) => o.instanceId === instance.id)
+      .reduce((acc, o) => acc + (Number.isFinite(o.sizeBytes) ? o.sizeBytes : 0), 0);
+    const backupBytes = siteBackups
+      .filter((b) => b.status === 'completed')
+      .reduce(
+        (acc, b) =>
+          acc +
+          b.parts.reduce((pAcc, part) => pAcc + (Number.isFinite(part.sizeBytes) ? part.sizeBytes : 0), 0),
+        0,
+      );
+    const storageBytes = vaultBytes + backupBytes;
+    const rawGb = Number((storageBytes / (1024 * 1024 * 1024)).toFixed(3));
+    const storageUsedGb = storageBytes > 0 ? Math.max(0.01, rawGb) : 0;
+
+    const updated = await this.uow.instances.update(instance.id, {
       resources: {
         ...instance.resources,
-        storageUsedGb: nextUsed,
+        storageUsedGb,
       },
     });
+    return { instance: updated, storageBytes, storageUsedGb };
+  }
+
+  async recalculateWorkspaceUsage(
+    actor: User,
+    instanceId: string,
+  ): Promise<{ instance: Instance; storageBytes: number; storageUsedGb: number }> {
+    await this.instances.getFor(actor, instanceId);
+    const result = await this.recalculateInstanceStorage(instanceId);
+    if (!result.instance) {
+      throw new NotFoundError('Workspace not found');
+    }
+    return {
+      instance: result.instance,
+      storageBytes: result.storageBytes,
+      storageUsedGb: result.storageUsedGb,
+    };
   }
 
   async uploadFile(
@@ -569,7 +610,7 @@ export class StorageService {
 
       await this.saveMetadata(record, s3Ctx);
       if (instanceId) {
-        await this.adjustWorkspaceUsage(instanceId, input.buffer.byteLength);
+        await this.recalculateInstanceStorage(instanceId);
       }
 
       await this.eventBus.emit({
@@ -776,7 +817,7 @@ export class StorageService {
     }
 
     if (existing.instanceId) {
-      await this.adjustWorkspaceUsage(existing.instanceId, -existing.sizeBytes);
+      await this.recalculateInstanceStorage(existing.instanceId);
     }
 
     await this.eventBus.emit({

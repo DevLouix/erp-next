@@ -17,6 +17,7 @@ import type { UnitOfWork } from './server/repositories/interfaces.js';
 import { MemoryUnitOfWork } from './server/repositories/memoryUnitOfWork.js';
 import { AdminService } from './server/services/adminService.js';
 import { InstanceService } from './server/services/instanceService.js';
+import { StorageService } from './server/services/storageService.js';
 import { WebhookService } from './server/services/webhookService.js';
 
 async function main(): Promise<void> {
@@ -97,6 +98,22 @@ async function main(): Promise<void> {
         }
       : undefined;
 
+  const storageRoot =
+    config.STORAGE_PATH?.trim() ||
+    (config.provisioningMode === 'frappe-bench'
+      ? join(config.BENCH_PATH, 'platform-storage')
+      : join(process.cwd(), '.storage-vault'));
+  const maxUploadBytes = Math.min(Math.max(config.STORAGE_MAX_FILE_MB, 1), 100) * 1024 * 1024;
+  const storageService = new StorageService(uow, instanceService, eventBus, {
+    encryptionKey: config.BACKUP_CREDENTIALS_ENCRYPTION_KEY,
+    storageRoot,
+    benchPath: config.BENCH_PATH,
+    maxFileBytes: maxUploadBytes,
+    publicBaseUrl: config.PUBLIC_BASE_URL,
+    storagePublicBaseUrl: config.STORAGE_PUBLIC_BASE_URL,
+    provisioningMode: config.provisioningMode,
+  });
+
   const worker = new ProvisioningWorker({
     uow,
     eventBus,
@@ -108,10 +125,14 @@ async function main(): Promise<void> {
     health,
     routingMode: config.PROVISION_ROUTING_MODE,
     defaultErpnextAdminPassword: config.ERPNEXT_ADMIN_PASSWORD,
+    onWorkspaceStorageChanged: async (instanceId) => {
+      await storageService.recalculateInstanceStorage(instanceId);
+    },
   });
 
   const healOpts = {
     uow,
+    eventBus,
     bench,
     domainIngress,
     maxAttempts: config.PROVISION_MAX_ATTEMPTS,

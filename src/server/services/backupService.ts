@@ -562,9 +562,14 @@ export class BackupService {
       }
     }
 
+    const mappedInstancesByOrigSite = new Map<string, string>();
+    const dryRunProjectedSites = new Set<string>();
+
     for (const inst of snap.instances) {
       const slug = inst.siteName.split('.')[0] || 'site';
       const rewrittenSiteName = options.baseDomainOverride ? `${slug}.${targetBaseDomain}` : inst.siteName;
+      mappedInstancesByOrigSite.set(inst.siteName, rewrittenSiteName);
+      dryRunProjectedSites.add(rewrittenSiteName);
       if (inst.status === 'deleting') {
         warnings.push(`Instance ${rewrittenSiteName} was captured in deleting state and will be imported as failed`);
       }
@@ -594,7 +599,79 @@ export class BackupService {
     }
 
     if (Array.isArray(snap.websites)) {
-      websitesSynced = snap.websites.length;
+      const {
+        normalizeWebsitePages,
+        normalizeWebsiteRedirects,
+        normalizeWebsiteSiteSettings,
+      } = await import('../../shared/templates.js');
+
+      for (const w of snap.websites) {
+        const mappedSiteName =
+          mappedInstancesByOrigSite.get(w.instanceSiteName) ??
+          (options.baseDomainOverride
+            ? `${w.instanceSiteName.split('.')[0] || 'site'}.${targetBaseDomain}`
+            : w.instanceSiteName);
+
+        const targetInst = await this.uow.instances.findBySiteName(mappedSiteName);
+        if (options.dryRun) {
+          if (!targetInst && !dryRunProjectedSites.has(mappedSiteName)) {
+            warnings.push(`Website "${w.title}" references missing instance ${mappedSiteName}`);
+            continue;
+          }
+          websitesSynced += 1;
+          continue;
+        }
+
+        if (!targetInst) {
+          warnings.push(`Skipped website "${w.title}" because target instance ${mappedSiteName} was not found`);
+          continue;
+        }
+
+        const normalizedPages = normalizeWebsitePages(Array.isArray(w.pages) ? w.pages : []);
+        const normalizedSettings = normalizeWebsiteSiteSettings(
+          w.siteSettings ?? {},
+          w.title || targetInst.companyName,
+          w.tagline || '',
+        );
+        const normalizedRedirects = normalizeWebsiteRedirects(w.redirects ?? []);
+        const existingWeb = await this.uow.websites.findByInstanceId(targetInst.id);
+
+        if (existingWeb) {
+          await this.uow.websites.update(existingWeb.id, {
+            templateId: w.templateId,
+            title: w.title,
+            tagline: w.tagline,
+            accentColor: w.accentColor,
+            logoUrl: w.logoUrl ?? '',
+            pages: normalizedPages,
+            siteSettings: normalizedSettings,
+            redirects: normalizedRedirects,
+            status: w.status,
+          });
+        } else {
+          const sitePrefix = mappedSiteName.split('.')[0] || 'site';
+          const webHost = `${sitePrefix}-web.${targetBaseDomain}`;
+          const created = await this.uow.websites.create({
+            instanceId: targetInst.id,
+            siteName: webHost,
+            hostname: webHost,
+            slug: `${sitePrefix}-site`.slice(0, 80),
+            templateId: w.templateId,
+            title: w.title,
+            tagline: w.tagline,
+            accentColor: w.accentColor,
+            pages: normalizedPages,
+            siteSettings: normalizedSettings,
+            redirects: normalizedRedirects,
+          });
+          await this.uow.websites.update(created.id, {
+            logoUrl: w.logoUrl ?? '',
+            status: w.status,
+            siteStatus: targetInst.status === 'ready' ? 'ready' : 'queued',
+          });
+        }
+        websitesSynced += 1;
+      }
     }
 
     if (!options.dryRun) {
@@ -604,7 +681,7 @@ export class BackupService {
         actorUserId: user.id,
         targetType: 'snapshot',
         targetId: null,
-        summary: `Merged platform snapshot (${instancesCreated} created, ${instancesUpdated} updated)`,
+        summary: `Merged platform snapshot (${instancesCreated} created, ${instancesUpdated} updated, ${websitesSynced} websites restored)`,
         metadata: { usersCreated, usersUpdated, instancesCreated, instancesUpdated, websitesSynced },
       });
     }

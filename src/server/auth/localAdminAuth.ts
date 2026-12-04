@@ -4,6 +4,15 @@ import {
   scryptSync,
   timingSafeEqual,
 } from 'node:crypto';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname } from 'node:path';
 import type { Request, Response } from 'express';
 import type { User } from '../../shared/types.js';
 import type { RuntimeConfig } from '../config/runtimeConfig.js';
@@ -33,6 +42,43 @@ function verifyPassword(password: string, record: ScryptHashRecord): boolean {
   return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
 
+function loadClaimRecord(filePath: string | undefined): ScryptHashRecord | null {
+  if (!filePath || !existsSync(filePath)) return null;
+  try {
+    const raw = readFileSync(filePath, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<ScryptHashRecord>;
+    if (
+      typeof parsed?.salt === 'string' &&
+      /^[a-f0-9]{16,128}$/i.test(parsed.salt) &&
+      typeof parsed?.hashHex === 'string' &&
+      /^[a-f0-9]{128}$/i.test(parsed.hashHex)
+    ) {
+      return { salt: parsed.salt, hashHex: parsed.hashHex };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function persistClaimRecord(filePath: string | undefined, record: ScryptHashRecord): void {
+  if (!filePath) return;
+  const dir = dirname(filePath);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tmpPath = `${filePath}.tmp.${randomBytes(6).toString('hex')}`;
+  writeFileSync(tmpPath, JSON.stringify({ ...record, claimedAt: new Date().toISOString() }), {
+    encoding: 'utf8',
+    mode: 0o600,
+  });
+  chmodSync(tmpPath, 0o600);
+  renameSync(tmpPath, filePath);
+  chmodSync(filePath, 0o600);
+}
+
+export interface LocalPasscodeAuthOptions {
+  stateFilePath?: string;
+}
+
 export interface LocalPasscodeAuth {
   readonly enabled: boolean;
   isAdminClaimed(): boolean;
@@ -47,15 +93,17 @@ export interface LocalPasscodeAuth {
 export function createLocalPasscodeAuth(
   config: RuntimeConfig,
   uow: UnitOfWork,
+  options: LocalPasscodeAuthOptions = {},
 ): LocalPasscodeAuth {
   const signingSecret =
     config.SESSION_COOKIE_SECRET && config.SESSION_COOKIE_SECRET.length >= 16
       ? config.SESSION_COOKIE_SECRET
       : randomBytes(32).toString('hex');
 
+  const stateFilePath = options.stateFilePath?.trim() || undefined;
   const envPasscode = config.PLATFORM_ADMIN_PASSCODE?.trim() ?? '';
   const envPasscodeRecord = envPasscode.length > 0 ? hashPassword(envPasscode) : null;
-  let claimedRecord: ScryptHashRecord | null = null;
+  let claimedRecord: ScryptHashRecord | null = loadClaimRecord(stateFilePath);
   const ttlMs = Math.max(1, config.SESSION_TTL_HOURS) * 3_600_000;
 
   const signToken = (userId: string): string => {
@@ -124,7 +172,9 @@ export function createLocalPasscodeAuth(
       if (password.length < 12 || password.length > 128) {
         throw new Error('Administrator passphrase must be between 12 and 128 characters');
       }
-      claimedRecord = hashPassword(password);
+      const nextRecord = hashPassword(password);
+      persistClaimRecord(stateFilePath, nextRecord);
+      claimedRecord = nextRecord;
       const user = await findAdminUser();
       await uow.audit.record({
         actorUserId: user.id,
@@ -132,7 +182,7 @@ export function createLocalPasscodeAuth(
         action: 'auth.admin_claimed',
         targetType: 'user',
         targetId: user.id,
-        metadata: null,
+        metadata: { persistedToDisk: Boolean(stateFilePath) },
       });
       return { token: signToken(user.id), user };
     },

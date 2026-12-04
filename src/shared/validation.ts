@@ -507,6 +507,11 @@ export const websiteInquirySchema = z.object({
   email: z.string().trim().email('Please enter a valid email address').max(180),
   company: z.string().trim().max(120).optional().default(''),
   message: z.string().trim().min(5, 'Please include a short message').max(2000),
+  source: z.enum(['contact', 'newsletter', 'api']).optional().default('contact'),
+});
+
+export const updateWebsiteInquirySchema = z.object({
+  status: z.enum(['new', 'contacted', 'qualified', 'archived']),
 });
 
 export const pageSettingsSchema = z.object({
@@ -638,6 +643,12 @@ export const updateStorageFileSchema = z.object({
 export const importWebsiteBundleSchema = z.object({
   expectedVersion: z.number().int().min(1),
   mode: z.enum(['replace-all', 'pages-only', 'design-only']).optional().default('replace-all'),
+  bundle: z.unknown(),
+});
+
+export const workspacePackageImportSchema = z.object({
+  mode: z.enum(['replace-all', 'pages-only', 'design-only']).optional().default('replace-all'),
+  importCompanyName: z.boolean().optional().default(true),
   bundle: z.unknown(),
 });
 

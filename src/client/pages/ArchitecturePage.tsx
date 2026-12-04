@@ -397,11 +397,25 @@ export function ArchitecturePage({ currentUser }: ArchitecturePageProps) {
                   <button
                     type="button"
                     onClick={async () => {
-                      const res = await api.testWebhook(hook.id);
-                      setHookNotice(
-                        `Dispatched signed test payload (HTTP ${res.statusCode} · ${res.signature.slice(0, 18)}...)`,
-                      );
-                      await loadWebhooks();
+                      setHookError(null);
+                      setHookNotice(null);
+                      try {
+                        const res = await api.testWebhook(hook.id);
+                        if (res.ok) {
+                          setHookNotice(
+                            `Delivered signed test payload (HTTP ${res.statusCode} · ${res.signature.slice(0, 18)}...)`,
+                          );
+                        } else {
+                          setHookError(
+                            res.error || `Webhook test delivery failed (HTTP ${res.statusCode})`,
+                          );
+                        }
+                        await loadWebhooks();
+                      } catch (err) {
+                        setHookError(
+                          err instanceof ApiClientError ? err.message : 'Unable to test webhook',
+                        );
+                      }
                     }}
                     className="min-h-[40px] inline-flex items-center gap-1 px-3 py-1.5 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
                   >

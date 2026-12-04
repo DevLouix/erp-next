@@ -1,6 +1,23 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { resolveTxt } from 'node:dns/promises';
-import type { User, Website, WebsitePage, WebsiteRedirectRule, WebsiteTemplateId } from '../../shared/types.js';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, relative, resolve } from 'node:path';
+import type {
+  Instance,
+  User,
+  Website,
+  WebsiteInquiry,
+  WebsitePage,
+  WebsiteRedirectRule,
+  WebsiteTemplateId,
+} from '../../shared/types.js';
 import {
   createTemplatePages,
   defaultWebsiteSiteSettings,
@@ -13,16 +30,31 @@ import {
 import {
   importWebsiteBundleSchema,
   normalizeCustomDomain,
+  updateWebsiteInquirySchema,
   WEBSITE_TEMPLATES,
   websiteInquirySchema,
   websitePageSchema,
   websiteRedirectsSchema,
   websiteSettingsSchema,
+  workspacePackageImportSchema,
 } from '../../shared/validation.js';
 import { NotFoundError, ValidationError } from '../core/errors.js';
 import type { DomainEventBus } from '../core/eventBus.js';
 import type { UnitOfWork } from '../repositories/interfaces.js';
 import type { InstanceService } from './instanceService.js';
+
+export interface WebsiteCRMClient {
+  hasSite(siteName: string): Promise<boolean>;
+  createLead(
+    siteName: string,
+    inquiry: { name: string; email: string; company?: string; message?: string },
+  ): Promise<{ name: string | null }>;
+}
+
+function escapeCsvCell(raw: string): string {
+  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
 
 export class WebsiteService {
   private readonly uow: UnitOfWork;
@@ -31,12 +63,21 @@ export class WebsiteService {
   private readonly baseDomain: string;
   private readonly maxAttempts: number;
   private readonly verifyDns: boolean;
+  private readonly inquiriesRootDir: string | null;
+  private readonly bench?: WebsiteCRMClient;
+  private readonly memoryInquiries = new Map<string, WebsiteInquiry[]>();
 
   constructor(
     uow: UnitOfWork,
     instances: InstanceService,
     eventBus: DomainEventBus,
-    config: { baseDomain: string; maxAttempts: number; verifyDns?: boolean },
+    config: {
+      baseDomain: string;
+      maxAttempts: number;
+      verifyDns?: boolean;
+      stateDir?: string;
+      bench?: WebsiteCRMClient;
+    },
   ) {
     this.uow = uow;
     this.instances = instances;
@@ -44,6 +85,52 @@ export class WebsiteService {
     this.baseDomain = config.baseDomain;
     this.maxAttempts = config.maxAttempts;
     this.verifyDns = Boolean(config.verifyDns);
+    this.inquiriesRootDir = config.stateDir?.trim()
+      ? resolve(config.stateDir.trim(), 'inquiries')
+      : null;
+    this.bench = config.bench;
+  }
+
+  private resolveInquiryFile(websiteId: string): string | null {
+    if (!this.inquiriesRootDir) return null;
+    if (!/^[a-zA-Z0-9_-]{3,80}$/.test(websiteId)) {
+      throw new ValidationError('Invalid website identifier');
+    }
+    const target = resolve(this.inquiriesRootDir, `${websiteId}.json`);
+    const rel = relative(this.inquiriesRootDir, target);
+    if (!rel || rel.startsWith('..') || rel.includes('/') || rel.includes('\\')) {
+      throw new ValidationError('Unsafe inquiry storage path');
+    }
+    return target;
+  }
+
+  private readInquiries(websiteId: string): WebsiteInquiry[] {
+    const filePath = this.resolveInquiryFile(websiteId);
+    if (!filePath) {
+      return [...(this.memoryInquiries.get(websiteId) ?? [])];
+    }
+    if (!existsSync(filePath)) return [];
+    try {
+      const parsed = JSON.parse(readFileSync(filePath, 'utf8'));
+      return Array.isArray(parsed) ? (parsed as WebsiteInquiry[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private writeInquiries(websiteId: string, rows: WebsiteInquiry[]): void {
+    const sorted = [...rows].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const filePath = this.resolveInquiryFile(websiteId);
+    if (!filePath) {
+      this.memoryInquiries.set(websiteId, sorted);
+      return;
+    }
+    mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
+    const tmp = `${filePath}.tmp.${randomBytes(6).toString('hex')}`;
+    writeFileSync(tmp, JSON.stringify(sorted, null, 2), { encoding: 'utf8', mode: 0o600 });
+    chmodSync(tmp, 0o600);
+    renameSync(tmp, filePath);
+    chmodSync(filePath, 0o600);
   }
 
   async listVisible(user: User): Promise<Website[]> {
@@ -427,29 +514,349 @@ export class WebsiteService {
     return updated;
   }
 
+  async importWorkspacePackage(
+    user: User,
+    instanceId: string,
+    rawInput: unknown,
+  ): Promise<{ instance: Instance; website: Website | null; importedCompanyName: boolean }> {
+    let instance = await this.instances.getFor(user, instanceId);
+    const parsed = workspacePackageImportSchema.parse(rawInput);
+    const rawBundle = parsed.bundle;
+    if (!rawBundle || typeof rawBundle !== 'object' || Array.isArray(rawBundle)) {
+      throw new ValidationError('Workspace package payload must be a JSON object');
+    }
+
+    const record = rawBundle as Record<string, unknown>;
+    let importedCompanyName = false;
+    if (
+      parsed.importCompanyName &&
+      record.scope === 'workspace' &&
+      record.workspace &&
+      typeof record.workspace === 'object' &&
+      !Array.isArray(record.workspace)
+    ) {
+      const ws = record.workspace as Record<string, unknown>;
+      if (typeof ws.companyName === 'string' && ws.companyName.trim().length >= 2) {
+        instance = await this.uow.instances.update(instance.id, {
+          companyName: ws.companyName.trim().slice(0, 80),
+        });
+        importedCompanyName = true;
+      }
+    }
+
+    const hasWebsiteSection =
+      (record.scope === 'workspace' &&
+        record.website &&
+        typeof record.website === 'object' &&
+        !Array.isArray(record.website)) ||
+      record.scope === 'website' ||
+      Array.isArray(record.pages);
+
+    if (!hasWebsiteSection) {
+      return { instance, website: await this.uow.websites.findByInstanceId(instance.id), importedCompanyName };
+    }
+
+    const existingWebsite = await this.uow.websites.findByInstanceId(instance.id);
+    if (existingWebsite) {
+      const updated = await this.importBundle(user, existingWebsite.id, {
+        expectedVersion: existingWebsite.version,
+        mode: parsed.mode,
+        bundle: rawBundle,
+      });
+      return { instance, website: updated, importedCompanyName };
+    }
+
+    if (instance.status !== 'ready') {
+      throw new ValidationError('Provision the workspace first before attaching a website package');
+    }
+
+    const candidate =
+      record.website && typeof record.website === 'object' && !Array.isArray(record.website)
+        ? (record.website as Record<string, unknown>)
+        : record;
+
+    const templateId: WebsiteTemplateId =
+      typeof candidate.templateId === 'string' &&
+      (WEBSITE_TEMPLATES as readonly string[]).includes(candidate.templateId)
+        ? (candidate.templateId as WebsiteTemplateId)
+        : 'saas-platform';
+    const template = getWebsiteTemplate(templateId);
+
+    let nextPages: WebsitePage[];
+    if (Array.isArray(candidate.pages) && candidate.pages.length > 0 && parsed.mode !== 'design-only') {
+      const normalized = normalizeWebsitePages(candidate.pages).map((p) => ({
+        ...p,
+        id: `pg_${randomUUID().slice(0, 8)}`,
+        blocks: (p.blocks ?? []).map((b) => ({
+          ...b,
+          id: `blk_${randomUUID().slice(0, 8)}`,
+        })),
+      }));
+      nextPages = websitePageSchema.array().min(1).parse(normalized);
+    } else {
+      nextPages = createTemplatePages(template.id, () => `blk_${randomUUID().slice(0, 8)}`);
+    }
+
+    const nextTitle =
+      typeof candidate.title === 'string' && candidate.title.trim()
+        ? candidate.title.trim().slice(0, 120)
+        : instance.companyName;
+    const nextTagline =
+      typeof candidate.tagline === 'string'
+        ? candidate.tagline.trim().slice(0, 240)
+        : template.tagline;
+    const nextAccentColor =
+      typeof candidate.accentColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(candidate.accentColor)
+        ? candidate.accentColor
+        : template.accentColor;
+    const nextLogoUrl = typeof candidate.logoUrl === 'string' ? candidate.logoUrl.trim() : '';
+    const nextSiteSettings = normalizeWebsiteSiteSettings(
+      {
+        ...defaultWebsiteSiteSettings(nextTitle, nextTagline),
+        ...(candidate.siteSettings && typeof candidate.siteSettings === 'object'
+          ? (candidate.siteSettings as Record<string, unknown>)
+          : {}),
+        homePageSlug: resolveHomePageSlug(
+          nextPages,
+          (candidate.siteSettings as { homePageSlug?: string } | undefined)?.homePageSlug,
+        ),
+      },
+      nextTitle,
+      nextTagline,
+    );
+    const nextRedirects = Array.isArray(candidate.redirects)
+      ? websiteRedirectsSchema.parse(normalizeWebsiteRedirects(candidate.redirects))
+      : [];
+
+    const validatedMeta = websiteSettingsSchema.parse({
+      title: nextTitle,
+      tagline: nextTagline,
+      accentColor: nextAccentColor,
+      logoUrl: nextLogoUrl,
+      siteSettings: nextSiteSettings,
+    });
+
+    const sitePrefix = instance.siteName.split('.')[0] || 'site';
+    const webHost = `${sitePrefix}-web.${this.baseDomain}`;
+    const created = await this.uow.websites.create({
+      instanceId: instance.id,
+      siteName: webHost,
+      hostname: webHost,
+      slug: `${sitePrefix}-site`.slice(0, 80),
+      templateId,
+      title: validatedMeta.title,
+      tagline: validatedMeta.tagline,
+      accentColor: validatedMeta.accentColor,
+      pages: nextPages,
+      siteSettings: nextSiteSettings,
+      redirects: nextRedirects,
+    });
+
+    const updated = validatedMeta.logoUrl
+      ? await this.uow.websites.update(created.id, { logoUrl: validatedMeta.logoUrl }, created.version)
+      : created;
+
+    await this.uow.jobs.enqueue({
+      instanceId: instance.id,
+      type: 'website-provision',
+      maxAttempts: this.maxAttempts,
+    });
+    await this.eventBus.emit({
+      type: 'website.imported',
+      module: 'websites',
+      actorUserId: user.id,
+      targetType: 'website',
+      targetId: updated.id,
+      summary: `Imported workspace package and provisioned ${updated.title}`,
+      metadata: { instanceId: instance.id, pageCount: nextPages.length, mode: parsed.mode },
+    });
+    return { instance, website: updated, importedCompanyName };
+  }
+
   async submitPublicInquiry(
     websiteIdOrSlug: string,
     rawPayload: unknown,
-  ): Promise<{ ok: true; websiteTitle: string }> {
-    const inquiry = websiteInquirySchema.parse(rawPayload);
+  ): Promise<{ ok: true; websiteTitle: string; inquiryId: string }> {
+    const parsed = websiteInquirySchema.parse(rawPayload);
     const all = await this.uow.websites.listAll();
     const website = all.find((w) => w.id === websiteIdOrSlug || w.slug === websiteIdOrSlug) ?? null;
     if (!website) {
       throw new NotFoundError('Website not found');
     }
+
+    const now = new Date().toISOString();
+    let record: WebsiteInquiry = {
+      id: `inq_${randomBytes(6).toString('hex')}`,
+      websiteId: website.id,
+      instanceId: website.instanceId,
+      name: parsed.name,
+      email: parsed.email,
+      company: parsed.company ?? '',
+      message: parsed.message,
+      source: parsed.source ?? 'contact',
+      status: 'new',
+      frappeSynced: false,
+      frappeLeadName: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    if (this.bench) {
+      const instance = await this.uow.instances.findById(website.instanceId);
+      if (instance && instance.status === 'ready') {
+        try {
+          if (await this.bench.hasSite(instance.siteName)) {
+            const lead = await this.bench.createLead(instance.siteName, {
+              name: record.name,
+              email: record.email,
+              company: record.company,
+              message: record.message,
+            });
+            record = {
+              ...record,
+              frappeSynced: true,
+              frappeLeadName: lead.name,
+            };
+          }
+        } catch (err) {
+          console.warn(`[websites] Non-fatal ERPNext Lead sync failure for ${website.id}:`, err);
+        }
+      }
+    }
+
+    const existing = this.readInquiries(website.id);
+    this.writeInquiries(website.id, [record, ...existing]);
+
     await this.eventBus.emit({
       type: 'website.inquiry_submitted',
       module: 'websites',
       targetType: 'website',
       targetId: website.id,
-      summary: `New inquiry from ${inquiry.name}${inquiry.company ? ` (${inquiry.company})` : ''} on ${website.title}`,
+      summary: `New inquiry from ${record.name}${record.company ? ` (${record.company})` : ''} on ${website.title}`,
       metadata: {
-        email: inquiry.email,
-        company: inquiry.company,
-        name: inquiry.name,
+        inquiryId: record.id,
+        email: record.email,
+        company: record.company,
+        name: record.name,
+        frappeSynced: record.frappeSynced,
       },
     });
-    return { ok: true, websiteTitle: website.title };
+    return { ok: true, websiteTitle: website.title, inquiryId: record.id };
+  }
+
+  async listInquiries(user: User, websiteId: string): Promise<WebsiteInquiry[]> {
+    await this.getFor(user, websiteId);
+    return this.readInquiries(websiteId);
+  }
+
+  async updateInquiryStatus(
+    user: User,
+    websiteId: string,
+    inquiryId: string,
+    rawInput: unknown,
+  ): Promise<WebsiteInquiry> {
+    await this.getFor(user, websiteId);
+    const { status } = updateWebsiteInquirySchema.parse(rawInput);
+    const rows = this.readInquiries(websiteId);
+    const index = rows.findIndex((r) => r.id === inquiryId);
+    if (index === -1) throw new NotFoundError('Website inquiry not found');
+    const updated: WebsiteInquiry = {
+      ...rows[index]!,
+      status,
+      updatedAt: new Date().toISOString(),
+    };
+    rows[index] = updated;
+    this.writeInquiries(websiteId, rows);
+    return updated;
+  }
+
+  async deleteInquiry(user: User, websiteId: string, inquiryId: string): Promise<void> {
+    await this.getFor(user, websiteId);
+    const rows = this.readInquiries(websiteId);
+    const next = rows.filter((r) => r.id !== inquiryId);
+    if (next.length === rows.length) {
+      throw new NotFoundError('Website inquiry not found');
+    }
+    this.writeInquiries(websiteId, next);
+  }
+
+  async syncInquiryToFrappe(
+    user: User,
+    websiteId: string,
+    inquiryId: string,
+  ): Promise<WebsiteInquiry> {
+    const website = await this.getFor(user, websiteId);
+    const instance = await this.instances.getFor(user, website.instanceId);
+    const rows = this.readInquiries(websiteId);
+    const index = rows.findIndex((r) => r.id === inquiryId);
+    if (index === -1) throw new NotFoundError('Website inquiry not found');
+    const row = rows[index]!;
+
+    if (!this.bench) {
+      throw new ValidationError(
+        'Direct ERPNext CRM sync requires live Frappe Bench provisioning mode',
+      );
+    }
+    if (instance.status !== 'ready' || !(await this.bench.hasSite(instance.siteName))) {
+      throw new ValidationError(`ERPNext site ${instance.siteName} is not ready yet`);
+    }
+
+    const lead = await this.bench.createLead(instance.siteName, {
+      name: row.name,
+      email: row.email,
+      company: row.company,
+      message: row.message,
+    });
+    const updated: WebsiteInquiry = {
+      ...row,
+      frappeSynced: true,
+      frappeLeadName: lead.name,
+      updatedAt: new Date().toISOString(),
+    };
+    rows[index] = updated;
+    this.writeInquiries(websiteId, rows);
+    await this.eventBus.emit({
+      type: 'website.updated',
+      module: 'websites',
+      actorUserId: user.id,
+      targetType: 'website',
+      targetId: website.id,
+      summary: `Synced lead ${row.name} into ERPNext CRM (${instance.siteName})`,
+      metadata: { inquiryId: row.id, frappeLeadName: lead.name },
+    });
+    return updated;
+  }
+
+  async exportInquiriesCsv(user: User, websiteId: string): Promise<string> {
+    await this.getFor(user, websiteId);
+    const rows = this.readInquiries(websiteId);
+    const header = [
+      'id',
+      'name',
+      'email',
+      'company',
+      'status',
+      'source',
+      'frappeSynced',
+      'frappeLeadName',
+      'message',
+      'createdAt',
+    ].join(',');
+    const lines = rows.map((r) =>
+      [
+        escapeCsvCell(r.id),
+        escapeCsvCell(r.name),
+        escapeCsvCell(r.email),
+        escapeCsvCell(r.company),
+        escapeCsvCell(r.status),
+        escapeCsvCell(r.source),
+        escapeCsvCell(r.frappeSynced ? 'yes' : 'no'),
+        escapeCsvCell(r.frappeLeadName ?? ''),
+        escapeCsvCell(r.message),
+        escapeCsvCell(r.createdAt),
+      ].join(','),
+    );
+    return [header, ...lines].join('\r\n');
   }
 
   async syncWithFrappe(user: User, websiteId: string): Promise<Website> {

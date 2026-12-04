@@ -949,6 +949,31 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
     }),
   );
 
+  router.post(
+    '/instances/:id/storage/recalculate',
+    wrap(async (req, res) => {
+      if (!deps.storageService) {
+        throw new AppError('Platform storage service is not enabled', 503, 'STORAGE_UNAVAILABLE');
+      }
+      const actor = await resolveActor(req);
+      const result = await deps.storageService.recalculateWorkspaceUsage(actor, req.params.id);
+      res.json(result);
+    }),
+  );
+
+  router.post(
+    '/instances/:id/import-workspace-package',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const result = await deps.websiteService.importWorkspacePackage(
+        actor,
+        req.params.id,
+        req.body ?? {},
+      );
+      res.json(result);
+    }),
+  );
+
   // ── Per-Scope Portable Exports (RBAC-enforced for every workspace owner) ──
   router.get(
     '/exports/workspace/:id',
@@ -1001,6 +1026,28 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
   );
 
   router.get(
+    '/exports/website/:id/inquiries',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const format = typeof req.query.format === 'string' ? req.query.format : 'csv';
+      const website = await deps.websiteService.getFor(actor, req.params.id);
+      if (format === 'json') {
+        const inquiries = await deps.websiteService.listInquiries(actor, req.params.id);
+        const dlName = `${website.slug}-leads.json`.replace(/["\r\n]/g, '_');
+        res.setHeader('Content-Type', 'application/json');
+        res.setHeader('Content-Disposition', `attachment; filename="${dlName}"`);
+        res.send(JSON.stringify({ websiteId: website.id, websiteTitle: website.title, inquiries }, null, 2));
+        return;
+      }
+      const csv = await deps.websiteService.exportInquiriesCsv(actor, req.params.id);
+      const dlName = `${website.slug}-leads.csv`.replace(/["\r\n]/g, '_');
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${dlName}"`);
+      res.send(csv);
+    }),
+  );
+
+  router.get(
     '/exports/storage',
     wrap(async (req, res) => {
       if (!deps.storageService) {
@@ -1039,6 +1086,51 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
     wrap(async (req, res) => {
       const result = await deps.websiteService.submitPublicInquiry(req.params.id, req.body ?? {});
       res.status(201).json(result);
+    }),
+  );
+
+  router.get(
+    '/websites/:id/inquiries',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const inquiries = await deps.websiteService.listInquiries(actor, req.params.id);
+      res.json({ inquiries });
+    }),
+  );
+
+  router.patch(
+    '/websites/:id/inquiries/:inquiryId',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const inquiry = await deps.websiteService.updateInquiryStatus(
+        actor,
+        req.params.id,
+        req.params.inquiryId,
+        req.body ?? {},
+      );
+      res.json({ inquiry });
+    }),
+  );
+
+  router.delete(
+    '/websites/:id/inquiries/:inquiryId',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      await deps.websiteService.deleteInquiry(actor, req.params.id, req.params.inquiryId);
+      res.status(204).send();
+    }),
+  );
+
+  router.post(
+    '/websites/:id/inquiries/:inquiryId/sync-frappe',
+    wrap(async (req, res) => {
+      const actor = await resolveActor(req);
+      const inquiry = await deps.websiteService.syncInquiryToFrappe(
+        actor,
+        req.params.id,
+        req.params.inquiryId,
+      );
+      res.json({ inquiry });
     }),
   );
 

@@ -342,6 +342,25 @@ export interface Website {
   updatedAt: string;
 }
 
+export type WebsiteInquiryStatus = 'new' | 'contacted' | 'qualified' | 'archived';
+export type WebsiteInquirySource = 'contact' | 'newsletter' | 'api';
+
+export interface WebsiteInquiry {
+  id: string;
+  websiteId: string;
+  instanceId: string;
+  name: string;
+  email: string;
+  company: string;
+  message: string;
+  source: WebsiteInquirySource;
+  status: WebsiteInquiryStatus;
+  frappeSynced: boolean;
+  frappeLeadName: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export type SiteBackupStatus = 'queued' | 'running' | 'completed' | 'failed';
 export type SiteBackupPartKind = 'database' | 'public-files' | 'private-files' | 'site-config';
 

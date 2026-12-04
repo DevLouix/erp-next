@@ -13,6 +13,8 @@ import {
 } from './src/server/core/resilience.js';
 import { createApiRouter, type RuntimeCapabilities } from './src/server/http/apiRouter.js';
 import { createAdminProbeGuard, getClientIp } from './src/server/http/rateLimit.js';
+import { BenchClient } from './src/server/provisioning/bench.js';
+import { ExecFileRunner } from './src/server/provisioning/commands.js';
 import { ProvisioningWorker } from './src/server/provisioning/worker.js';
 import type { UnitOfWork } from './src/server/repositories/interfaces.js';
 import { MemoryUnitOfWork } from './src/server/repositories/memoryUnitOfWork.js';
@@ -66,6 +68,27 @@ async function startServer(): Promise<void> {
     authMode: config.authMode,
   };
 
+  const storageRoot =
+    config.STORAGE_PATH?.trim() ||
+    (config.provisioningMode === 'frappe-bench'
+      ? path.join(config.BENCH_PATH, 'platform-storage')
+      : path.resolve(__dirname, '.storage-vault'));
+  const persistentStateDir = path.join(storageRoot, '_state');
+
+  const benchCrmClient =
+    config.provisioningMode === 'frappe-bench' &&
+    config.MARIADB_ROOT_PASSWORD &&
+    config.ERPNEXT_ADMIN_PASSWORD
+      ? new BenchClient(new ExecFileRunner(), {
+          benchBin: config.BENCH_BIN,
+          benchPath: config.BENCH_PATH,
+          mariadbRootPassword: config.MARIADB_ROOT_PASSWORD,
+          erpnextAdminPassword: config.ERPNEXT_ADMIN_PASSWORD,
+          mariadbHost: config.MARIADB_HOST,
+          erpnextApp: 'erpnext',
+        })
+      : undefined;
+
   const instanceService = new InstanceService(uow, eventBus, {
     baseDomain: config.PROVISIONING_BASE_DOMAIN,
     encryptionKey: config.BACKUP_CREDENTIALS_ENCRYPTION_KEY,
@@ -76,6 +99,8 @@ async function startServer(): Promise<void> {
     baseDomain: config.PROVISIONING_BASE_DOMAIN,
     maxAttempts: config.PROVISION_MAX_ATTEMPTS,
     verifyDns: config.provisioningMode === 'frappe-bench',
+    stateDir: persistentStateDir,
+    bench: benchCrmClient,
   });
   const backupService = new BackupService(uow, instanceService, eventBus, {
     encryptionKey: config.BACKUP_CREDENTIALS_ENCRYPTION_KEY,
@@ -85,11 +110,6 @@ async function startServer(): Promise<void> {
   const adminService = new AdminService(uow, instanceService, eventBus);
   adminService.registerAuditSubscriber();
 
-  const storageRoot =
-    config.STORAGE_PATH?.trim() ||
-    (config.provisioningMode === 'frappe-bench'
-      ? path.join(config.BENCH_PATH, 'platform-storage')
-      : path.resolve(__dirname, '.storage-vault'));
   const maxUploadBytes = Math.min(Math.max(config.STORAGE_MAX_FILE_MB, 1), 100) * 1024 * 1024;
   const storageService = new StorageService(uow, instanceService, eventBus, {
     encryptionKey: config.BACKUP_CREDENTIALS_ENCRYPTION_KEY,
@@ -110,6 +130,9 @@ async function startServer(): Promise<void> {
     encryptionKey: config.BACKUP_CREDENTIALS_ENCRYPTION_KEY,
     lockTimeoutMs: config.PROVISION_LOCK_TIMEOUT_MS,
     pollIntervalMs: config.WORKER_POLL_INTERVAL_MS,
+    onWorkspaceStorageChanged: async (instanceId) => {
+      await storageService.recalculateInstanceStorage(instanceId);
+    },
   });
 
   // In standalone/memory mode, run the embedded worker inside the API server.
@@ -146,7 +169,9 @@ async function startServer(): Promise<void> {
     resolveSessionUser = auth.resolveSessionUser;
     requireSignedSession = true;
   } else if (config.isProduction && !config.ALLOW_INSECURE_OPERATOR_SANDBOX) {
-    passcodeAuth = createLocalPasscodeAuth(config, uow);
+    passcodeAuth = createLocalPasscodeAuth(config, uow, {
+      stateFilePath: path.join(persistentStateDir, 'admin-claim.json'),
+    });
     resolveSessionUser = passcodeAuth.resolveSessionUser;
     requireSignedSession = true;
   }

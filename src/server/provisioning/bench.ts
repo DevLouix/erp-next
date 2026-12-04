@@ -23,9 +23,11 @@ import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3
 import type {
   SiteBackupPart,
   SiteBackupSettings,
+  WebsitePage,
   WebsiteRedirectRule,
   WebsiteSiteSettings,
 } from '../../shared/types.js';
+import { resolveHomePageSlug } from '../../shared/templates.js';
 import type { FrappeWebsitePage } from '../websites/renderer.js';
 import { BenchCommandError, type CommandResult, type CommandRunner, redact } from './commands.js';
 
@@ -243,6 +245,7 @@ export class BenchClient {
       siteSettings?: WebsiteSiteSettings;
       redirects?: WebsiteRedirectRule[];
       websiteTitle?: string;
+      navPages?: WebsitePage[];
     },
   ): Promise<void> {
     const homePageValue = publishedFlag === 1 ? effectiveHomeSlug : 'login';
@@ -266,43 +269,84 @@ export class BenchClient {
       ]).catch(() => undefined);
     }
 
+    const docPatch: Record<string, unknown> = {
+      doctype: 'Website Settings',
+      name: 'Website Settings',
+      home_page: homePageValue,
+    };
+
     if (options.siteSettings) {
       const s = options.siteSettings;
-      await this.bench([
-        '--site',
-        siteName,
-        'execute',
-        'frappe.db.set_single_value',
-        '--args',
-        JSON.stringify(['Website Settings', 'copyright', s.footerText || '']),
-      ]).catch(() => undefined);
-
+      docPatch.copyright = s.footerText || '';
       if (s.faviconUrl) {
-        await this.bench([
-          '--site',
-          siteName,
-          'execute',
-          'frappe.db.set_single_value',
-          '--args',
-          JSON.stringify(['Website Settings', 'favicon', s.faviconUrl]),
-        ]).catch(() => undefined);
+        docPatch.favicon = s.faviconUrl;
       }
-
-      const robotsTxt = s.searchEngineIndexing
+      if (s.ogImageUrl) {
+        docPatch.banner_image = s.ogImageUrl;
+      }
+      docPatch.robots_txt = s.searchEngineIndexing
         ? 'User-agent: *\nAllow: /'
         : 'User-agent: *\nDisallow: /';
-      await this.bench([
-        '--site',
-        siteName,
-        'execute',
-        'frappe.db.set_single_value',
-        '--args',
-        JSON.stringify(['Website Settings', 'robots_txt', robotsTxt]),
-      ]).catch(() => undefined);
+
+      // Global Header navigation (top_bar_items)
+      if (s.showHeader === false) {
+        docPatch.top_bar_items = [];
+      } else {
+        const pageLinks = (options.navPages ?? [])
+          .filter((p) => !p.hideInNav)
+          .map((p) => ({
+            label: p.title,
+            href: p.slug === effectiveHomeSlug ? '/' : `/${p.slug}`,
+            external: false,
+          }));
+        const customLinks = Array.isArray(s.customNavLinks) ? s.customNavLinks : [];
+        const navItems =
+          s.headerNavMode === 'custom-only'
+            ? customLinks
+            : s.headerNavMode === 'pages-only'
+              ? pageLinks
+              : [...pageLinks, ...customLinks];
+
+        docPatch.top_bar_items = navItems.map((link) => ({
+          doctype: 'Top Bar Item',
+          label: link.label,
+          url: link.href,
+          open_in_new_tab: link.external ? 1 : 0,
+        }));
+      }
+
+      // Global Footer navigation (footer_items)
+      if (s.showFooter === false) {
+        docPatch.footer_items = [];
+      } else {
+        const footerItems: Array<Record<string, unknown>> = [];
+        for (const col of s.footerColumns ?? []) {
+          for (const link of col.links ?? []) {
+            footerItems.push({
+              doctype: 'Top Bar Item',
+              parent_label: col.heading,
+              label: link.label,
+              url: link.href,
+              open_in_new_tab: link.external ? 1 : 0,
+            });
+          }
+        }
+        for (const link of s.footerLinks ?? []) {
+          footerItems.push({
+            doctype: 'Top Bar Item',
+            label: link.label,
+            url: link.href,
+            open_in_new_tab: link.external ? 1 : 0,
+          });
+        }
+        if (footerItems.length > 0) {
+          docPatch.footer_items = footerItems;
+        }
+      }
     }
 
     if (Array.isArray(options.redirects)) {
-      const routeRedirects = options.redirects
+      docPatch.route_redirects = options.redirects
         .filter((r) => r.enabled)
         .map((r) => ({
           doctype: 'Website Route Redirect',
@@ -310,22 +354,16 @@ export class BenchClient {
           target: r.targetUrl,
           redirect_http_status: r.statusCode,
         }));
-      await this.bench([
-        '--site',
-        siteName,
-        'execute',
-        'frappe.client.save',
-        '--kwargs',
-        JSON.stringify({
-          doc: {
-            doctype: 'Website Settings',
-            name: 'Website Settings',
-            home_page: homePageValue,
-            route_redirects: routeRedirects,
-          },
-        }),
-      ]).catch(() => undefined);
     }
+
+    await this.bench([
+      '--site',
+      siteName,
+      'execute',
+      'frappe.client.save',
+      '--kwargs',
+      JSON.stringify({ doc: docPatch }),
+    ]).catch(() => undefined);
   }
 
   async publishWebsite(
@@ -339,6 +377,7 @@ export class BenchClient {
       redirects?: WebsiteRedirectRule[];
       websiteTitle?: string;
       tagline?: string;
+      navPages?: WebsitePage[];
     } = {},
   ): Promise<void> {
     const deskMirrorOnly = Boolean(options.deskMirrorOnly);
@@ -998,5 +1037,68 @@ export class BenchClient {
     }
 
     return results.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  async createLead(
+    siteName: string,
+    inquiry: { name: string; email: string; company?: string; message?: string },
+  ): Promise<{ name: string | null }> {
+    this.assertSafeSiteName(siteName);
+    const doc = {
+      doctype: 'Lead',
+      lead_name: inquiry.name.slice(0, 140),
+      email_id: inquiry.email.slice(0, 140),
+      ...(inquiry.company ? { company_name: inquiry.company.slice(0, 140) } : {}),
+      status: 'Lead',
+    };
+    const result = await this.bench([
+      '--site',
+      siteName,
+      'execute',
+      'frappe.client.insert',
+      '--kwargs',
+      JSON.stringify({ doc }),
+    ]);
+    this.assertOk(result, `Creating CRM Lead on ${siteName}`);
+
+    let leadName: string | null = null;
+    try {
+      const lines = result.stdout
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean);
+      for (let i = lines.length - 1; i >= 0; i -= 1) {
+        if (lines[i]!.startsWith('{')) {
+          const parsed = JSON.parse(lines[i]!) as { name?: unknown };
+          if (typeof parsed.name === 'string' && parsed.name.trim()) {
+            leadName = parsed.name.trim();
+          }
+          break;
+        }
+      }
+    } catch {
+      // Ignore parse differences across bench output formatting
+    }
+
+    if (leadName && inquiry.message) {
+      await this.bench([
+        '--site',
+        siteName,
+        'execute',
+        'frappe.client.insert',
+        '--kwargs',
+        JSON.stringify({
+          doc: {
+            doctype: 'Comment',
+            comment_type: 'Comment',
+            reference_doctype: 'Lead',
+            reference_name: leadName,
+            content: inquiry.message.slice(0, 2000),
+          },
+        }),
+      ]).catch(() => undefined);
+    }
+
+    return { name: leadName };
   }
 }

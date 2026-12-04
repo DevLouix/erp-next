@@ -24,6 +24,7 @@ import {
   StopCircle,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import type {
   ErpAppId,
@@ -95,6 +96,12 @@ export function WorkspaceDetailPage({
   const [fileUploading, setFileUploading] = useState(false);
   const [reuseFileId, setReuseFileId] = useState<string | null>(null);
   const [reuseTargetId, setReuseTargetId] = useState<string>('');
+  const [importPackageOpen, setImportPackageOpen] = useState(false);
+  const [importPackageJson, setImportPackageJson] = useState('');
+  const [importPackageMode, setImportPackageMode] = useState<'replace-all' | 'pages-only' | 'design-only'>(
+    'replace-all',
+  );
+  const [importCompanyName, setImportCompanyName] = useState(true);
 
   const loadStorageFiles = useCallback(async () => {
     try {
@@ -489,6 +496,19 @@ export function WorkspaceDetailPage({
                     </button>
                   </>
                 )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setImportPackageJson('');
+                    setImportPackageMode('replace-all');
+                    setImportCompanyName(true);
+                    setImportPackageOpen(true);
+                  }}
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  Import Workspace Package (.json)
+                </button>
               </div>
             </div>
 
@@ -590,11 +610,26 @@ export function WorkspaceDetailPage({
             </div>
 
             <div className="space-y-2 p-4 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-              <div className="flex items-center justify-between text-xs">
+              <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="text-slate-500">NVMe Storage Usage</span>
-                <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
-                  {instance.resources.storageUsedGb} / {instance.resources.storageQuotaGb} GB ({storagePct}%)
-                </span>
+                <div className="flex items-center gap-2">
+                  <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                    {instance.resources.storageUsedGb} / {instance.resources.storageQuotaGb} GB ({storagePct}%)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void runAction(async () => {
+                        await api.recalculateWorkspaceStorage(instance.id);
+                      }, 'Workspace storage quota usage reconciled.')
+                    }
+                    title="Recalculate storage consumption across vault files and backups"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 rounded hover:bg-white dark:hover:bg-slate-800"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    Sync
+                  </button>
+                </div>
               </div>
               <div className="h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
                 <div
@@ -719,8 +754,22 @@ export function WorkspaceDetailPage({
                   Upload invoices, contracts, CSV imports, branding kits, or media assets scoped cleanly to {instance.companyName}.
                 </p>
               </div>
-              <div className="text-xs font-mono tabular-nums text-slate-600 dark:text-slate-300">
-                {instance.resources.storageUsedGb} / {instance.resources.storageQuotaGb} GB used
+              <div className="flex items-center gap-2.5">
+                <span className="text-xs font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                  {instance.resources.storageUsedGb} / {instance.resources.storageQuotaGb} GB used
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void runAction(async () => {
+                      await api.recalculateWorkspaceStorage(instance.id);
+                    }, 'Reconciled live workspace storage accounting.')
+                  }
+                  className="min-h-[32px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  Recalculate
+                </button>
               </div>
             </div>
 
@@ -1370,6 +1419,122 @@ export function WorkspaceDetailPage({
                 </div>
               ))
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Workspace Package Import Modal */}
+      {importPackageOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Import workspace package"
+        >
+          <div className="w-full max-w-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+            <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Import Workspace or Website Package
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Restore or clone non-secret configuration, pages, design tokens, and redirects from an exported JSON package.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setImportPackageOpen(false)}
+                className="min-w-[36px] min-h-[36px] flex items-center justify-center text-slate-400 hover:text-slate-700 rounded-lg"
+                aria-label="Close import modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 overflow-y-auto">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <label className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer">
+                  <Upload className="w-3.5 h-3.5" />
+                  Load .json File
+                  <input
+                    type="file"
+                    accept="application/json,.json"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      void file.text().then((text) => setImportPackageJson(text));
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+
+                <select
+                  value={importPackageMode}
+                  onChange={(e) =>
+                    setImportPackageMode(
+                      e.target.value as 'replace-all' | 'pages-only' | 'design-only',
+                    )
+                  }
+                  className="min-h-[38px] px-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                >
+                  <option value="replace-all">Hydrate Pages + Design + Redirects</option>
+                  <option value="pages-only">Import Website Pages Only</option>
+                  <option value="design-only">Import Globals, Design Tokens & Redirects Only</option>
+                </select>
+              </div>
+
+              <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={importCompanyName}
+                  onChange={(e) => setImportCompanyName(e.target.checked)}
+                  className="rounded border-slate-300"
+                />
+                Apply non-secret workspace company display name when included in package
+              </label>
+
+              <textarea
+                rows={10}
+                value={importPackageJson}
+                onChange={(e) => setImportPackageJson(e.target.value)}
+                placeholder='Paste exported *.workspace-export.json or *.website-export.json contents here...'
+                className="w-full p-3 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+              />
+            </div>
+
+            <div className="px-5 py-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setImportPackageOpen(false)}
+                className="min-h-[38px] px-3.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 rounded-lg"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={!importPackageJson.trim()}
+                onClick={() => {
+                  void runAction(async () => {
+                    let parsed: unknown;
+                    try {
+                      parsed = JSON.parse(importPackageJson);
+                    } catch {
+                      throw new Error('Invalid JSON syntax in package payload');
+                    }
+                    await api.importWorkspacePackage(instance.id, parsed, {
+                      mode: importPackageMode,
+                      importCompanyName,
+                    });
+                    setImportPackageOpen(false);
+                    setImportPackageJson('');
+                  }, 'Workspace package imported and queued for reconciliation.');
+                }}
+                className="min-h-[38px] px-4 py-1.5 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 rounded-lg"
+              >
+                Apply Package
+              </button>
+            </div>
           </div>
         </div>
       )}

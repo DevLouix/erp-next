@@ -22,6 +22,7 @@ export interface JobExecutionContext {
   health?: HealthWaiter;
   routingMode?: 'strict' | 'best-effort' | 'skip';
   defaultErpnextAdminPassword?: string;
+  onWorkspaceStorageChanged?: (instanceId: string) => Promise<void>;
   sleep: (ms: number) => Promise<void>;
   isCancelled: (jobId: string) => Promise<boolean>;
 }

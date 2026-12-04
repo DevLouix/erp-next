@@ -3,6 +3,7 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Columns2,
@@ -16,6 +17,7 @@ import {
   Globe,
   Home,
   Image as ImageIcon,
+  Inbox,
   LayoutGrid,
   LayoutTemplate,
   Maximize2,
@@ -28,6 +30,7 @@ import {
   Rocket,
   Save,
   Search,
+  Send,
   SlidersHorizontal,
   Smartphone,
   Sparkles,
@@ -40,6 +43,8 @@ import type {
   Instance,
   StorageFolder,
   Website,
+  WebsiteInquiry,
+  WebsiteInquiryStatus,
   WebsiteBlock,
   WebsiteBlockAlign,
   WebsiteBlockItem,
@@ -103,7 +108,7 @@ interface WebsiteBuilderPageProps {
   onRefresh: () => void;
 }
 
-type BuilderTab = 'pages' | 'globals' | 'settings' | 'redirects' | 'domains';
+type BuilderTab = 'pages' | 'globals' | 'settings' | 'redirects' | 'domains' | 'leads';
 type MobilePane = 'editor' | 'preview';
 type DesktopFocusMode = 'split' | 'editor' | 'preview';
 type PreviewViewport = 'desktop' | 'tablet' | 'mobile';
@@ -347,7 +352,37 @@ export function WebsiteBuilderPage({
     mediaFilter?: 'images' | 'videos' | 'all';
     onSelect: (url: string) => void;
   } | null>(null);
+  const [inquiries, setInquiries] = useState<WebsiteInquiry[]>([]);
+  const [inquiriesLoading, setInquiriesLoading] = useState(false);
+  const [leadStatusFilter, setLeadStatusFilter] = useState<'all' | WebsiteInquiryStatus>('all');
+  const [syncingInquiryId, setSyncingInquiryId] = useState<string | null>(null);
   const toolsMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const loadInquiries = async (websiteId: string) => {
+    setInquiriesLoading(true);
+    try {
+      const res = await api.listWebsiteInquiries(websiteId);
+      setInquiries(res.inquiries);
+    } catch {
+      // ignore transient poll failure
+    } finally {
+      setInquiriesLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (website?.id) {
+      void loadInquiries(website.id);
+    } else {
+      setInquiries([]);
+    }
+  }, [website?.id]);
+
+  useEffect(() => {
+    if (tab === 'leads' && website?.id) {
+      void loadInquiries(website.id);
+    }
+  }, [tab, website?.id]);
 
   useEffect(() => {
     setToolsMenuOpen(false);
@@ -1425,6 +1460,7 @@ export function WebsiteBuilderPage({
                     ['settings', 'Design & Settings'],
                     ['redirects', `Redirects (${redirects.length})`],
                     ['domains', 'Domains & Aliases'],
+                    ['leads', `Leads (${inquiries.length})`],
                   ] as const
                 ).map(([key, label]) => (
                   <button
@@ -4138,6 +4174,209 @@ export function WebsiteBuilderPage({
                       ))}
                     </div>
                   </div>
+                </div>
+              )}
+
+              {tab === 'leads' && (
+                <div className="p-4 sm:p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2.5">
+                    <div>
+                      <h4 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        Captured Leads &amp; ERPNext CRM Sync
+                      </h4>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                        Public contact &amp; newsletter inquiries persist here and mirror to ERPNext Lead records.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void loadInquiries(website.id)}
+                        disabled={inquiriesLoading}
+                        className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                      >
+                        <RefreshCw className={`w-3 h-3 ${inquiriesLoading ? 'animate-spin' : ''}`} />
+                        Refresh
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void api.downloadFile(
+                            `/api/exports/website/${encodeURIComponent(website.id)}/inquiries?format=csv`,
+                            `${website.slug}-leads.csv`,
+                          )
+                        }
+                        className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                      >
+                        <Download className="w-3 h-3" />
+                        CSV
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void api.downloadFile(
+                            `/api/exports/website/${encodeURIComponent(website.id)}/inquiries?format=json`,
+                            `${website.slug}-leads.json`,
+                          )
+                        }
+                        className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                      >
+                        <FileJson className="w-3 h-3" />
+                        JSON
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Summary Strip & Status Filter */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs">
+                    <div className="flex flex-wrap items-center gap-3 font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                      <span>Total: {inquiries.length}</span>
+                      <span>New: {inquiries.filter((i) => i.status === 'new').length}</span>
+                      <span>Synced CRM: {inquiries.filter((i) => i.frappeSynced).length}</span>
+                    </div>
+                    <select
+                      value={leadStatusFilter}
+                      onChange={(e) =>
+                        setLeadStatusFilter(e.target.value as 'all' | WebsiteInquiryStatus)
+                      }
+                      aria-label="Filter leads by status"
+                      className="min-h-[32px] px-2.5 py-1 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md"
+                    >
+                      <option value="all">All statuses</option>
+                      <option value="new">New</option>
+                      <option value="contacted">Contacted</option>
+                      <option value="qualified">Qualified</option>
+                      <option value="archived">Archived</option>
+                    </select>
+                  </div>
+
+                  {(() => {
+                    const filtered = inquiries.filter(
+                      (item) => leadStatusFilter === 'all' || item.status === leadStatusFilter,
+                    );
+                    if (filtered.length === 0) {
+                      return (
+                        <div className="p-8 text-center border border-dashed border-slate-200 dark:border-slate-800 rounded-xl text-xs text-slate-500 dark:text-slate-400">
+                          <Inbox className="w-6 h-6 text-slate-400 mx-auto mb-2" />
+                          {inquiries.length === 0
+                            ? 'No public website inquiries captured yet. Visitors submitting your Contact or Newsletter form appear here.'
+                            : 'No inquiries match the selected status filter.'}
+                        </div>
+                      );
+                    }
+                    return (
+                      <div className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+                        {filtered.map((lead) => (
+                          <div key={lead.id} className="p-3.5 space-y-2.5 text-xs">
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-semibold text-slate-900 dark:text-slate-100">
+                                    {lead.name}
+                                  </span>
+                                  {lead.company && (
+                                    <span className="text-slate-500 dark:text-slate-400">
+                                      · {lead.company}
+                                    </span>
+                                  )}
+                                  {lead.frappeSynced && (
+                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] font-mono bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 rounded">
+                                      <CheckCircle2 className="w-3 h-3" />
+                                      CRM{lead.frappeLeadName ? `: ${lead.frappeLeadName}` : ''}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-slate-600 dark:text-slate-300 font-mono mt-0.5 break-all">
+                                  {lead.email}
+                                </div>
+                              </div>
+                              <span className="text-[11px] font-mono text-slate-400 tabular-nums shrink-0">
+                                {new Date(lead.createdAt).toLocaleString()}
+                              </span>
+                            </div>
+
+                            <p className="text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md p-2.5 whitespace-pre-wrap">
+                              {lead.message}
+                            </p>
+
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <select
+                                value={lead.status}
+                                onChange={(e) => {
+                                  const nextStatus = e.target.value as WebsiteInquiryStatus;
+                                  void run(async () => {
+                                    const res = await api.updateWebsiteInquiryStatus(
+                                      website.id,
+                                      lead.id,
+                                      nextStatus,
+                                    );
+                                    setInquiries((prev) =>
+                                      prev.map((item) =>
+                                        item.id === lead.id ? res.inquiry : item,
+                                      ),
+                                    );
+                                  }, `Updated inquiry status to ${nextStatus}.`);
+                                }}
+                                aria-label={`Status for ${lead.name}`}
+                                className="min-h-[34px] px-2.5 py-1 text-xs bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md"
+                              >
+                                <option value="new">New</option>
+                                <option value="contacted">Contacted</option>
+                                <option value="qualified">Qualified</option>
+                                <option value="archived">Archived</option>
+                              </select>
+
+                              <div className="flex items-center gap-1.5">
+                                {!lead.frappeSynced && (
+                                  <button
+                                    type="button"
+                                    disabled={syncingInquiryId === lead.id}
+                                    onClick={() => {
+                                      setSyncingInquiryId(lead.id);
+                                      void run(async () => {
+                                        try {
+                                          const res = await api.syncWebsiteInquiryToFrappe(
+                                            website.id,
+                                            lead.id,
+                                          );
+                                          setInquiries((prev) =>
+                                            prev.map((item) =>
+                                              item.id === lead.id ? res.inquiry : item,
+                                            ),
+                                          );
+                                        } finally {
+                                          setSyncingInquiryId(null);
+                                        }
+                                      }, `Pushed ${lead.name} to ERPNext CRM Lead.`);
+                                    }}
+                                    className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 rounded-md hover:bg-emerald-50 dark:hover:bg-emerald-950/30 whitespace-nowrap"
+                                  >
+                                    <Send className="w-3 h-3" />
+                                    {syncingInquiryId === lead.id ? 'Syncing…' : 'Sync CRM'}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void run(async () => {
+                                      await api.deleteWebsiteInquiry(website.id, lead.id);
+                                      setInquiries((prev) =>
+                                        prev.filter((item) => item.id !== lead.id),
+                                      );
+                                    }, `Removed inquiry from ${lead.name}.`)
+                                  }
+                                  className="min-w-[34px] min-h-[34px] flex items-center justify-center border border-slate-200 dark:border-slate-700 rounded-md text-slate-400 hover:text-red-600"
+                                  aria-label={`Delete inquiry from ${lead.name}`}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
             </div>

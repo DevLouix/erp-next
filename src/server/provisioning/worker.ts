@@ -30,6 +30,7 @@ export interface WorkerOptions {
   health?: HealthWaiter;
   routingMode?: 'strict' | 'best-effort' | 'skip';
   defaultErpnextAdminPassword?: string;
+  onWorkspaceStorageChanged?: (instanceId: string) => Promise<void>;
 }
 
 /**
@@ -50,6 +51,7 @@ export class ProvisioningWorker {
   private readonly health?: HealthWaiter;
   private readonly routingMode?: 'strict' | 'best-effort' | 'skip';
   private readonly defaultErpnextAdminPassword?: string;
+  private readonly onWorkspaceStorageChanged?: (instanceId: string) => Promise<void>;
   private timer: ReturnType<typeof setInterval> | null = null;
   private processing = false;
 
@@ -64,6 +66,7 @@ export class ProvisioningWorker {
     this.health = options.health;
     this.routingMode = options.routingMode;
     this.defaultErpnextAdminPassword = options.defaultErpnextAdminPassword;
+    this.onWorkspaceStorageChanged = options.onWorkspaceStorageChanged;
     this.registry = new JobHandlerRegistry();
     this.registerDefaultHandlers();
   }
@@ -148,6 +151,7 @@ export class ProvisioningWorker {
         health: this.health,
         routingMode: this.routingMode,
         defaultErpnextAdminPassword: this.defaultErpnextAdminPassword,
+        onWorkspaceStorageChanged: this.onWorkspaceStorageChanged,
         sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
         isCancelled: async (jobId) => {
           const latest = await this.uow.jobs.findById(jobId);

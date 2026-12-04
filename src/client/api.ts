@@ -20,6 +20,8 @@ import type {
   UserRole,
   WebhookSubscription,
   Website,
+  WebsiteInquiry,
+  WebsiteInquiryStatus,
   WebsitePage,
   WebsiteRedirectRule,
   WebsiteSiteSettings,
@@ -475,7 +477,7 @@ export const api = {
     }),
 
   testWebhook: (id: string) =>
-    request<{ signature: string; statusCode: number }>(
+    request<{ ok: boolean; signature: string; statusCode: number; error?: string }>(
       `/api/webhooks/${encodeURIComponent(id)}/test`,
       { method: 'POST' },
     ),
@@ -604,6 +606,62 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ bundle, expectedVersion, mode }),
     }),
+
+  importWorkspacePackage: (
+    instanceId: string,
+    bundle: unknown,
+    options?: {
+      mode?: 'replace-all' | 'pages-only' | 'design-only';
+      importCompanyName?: boolean;
+    },
+  ) =>
+    request<{ instance: Instance; website: Website | null; importedCompanyName: boolean }>(
+      `/api/instances/${encodeURIComponent(instanceId)}/import-workspace-package`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          bundle,
+          mode: options?.mode ?? 'replace-all',
+          importCompanyName: options?.importCompanyName ?? true,
+        }),
+      },
+    ),
+
+  recalculateWorkspaceStorage: (instanceId: string) =>
+    request<{ instance: Instance; storageBytes: number; storageUsedGb: number }>(
+      `/api/instances/${encodeURIComponent(instanceId)}/storage/recalculate`,
+      { method: 'POST' },
+    ),
+
+  listWebsiteInquiries: (websiteId: string) =>
+    request<{ inquiries: WebsiteInquiry[] }>(
+      `/api/websites/${encodeURIComponent(websiteId)}/inquiries`,
+    ),
+
+  updateWebsiteInquiryStatus: (
+    websiteId: string,
+    inquiryId: string,
+    status: WebsiteInquiryStatus,
+  ) =>
+    request<{ inquiry: WebsiteInquiry }>(
+      `/api/websites/${encodeURIComponent(websiteId)}/inquiries/${encodeURIComponent(inquiryId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      },
+    ),
+
+  deleteWebsiteInquiry: (websiteId: string, inquiryId: string) =>
+    request<void>(
+      `/api/websites/${encodeURIComponent(websiteId)}/inquiries/${encodeURIComponent(inquiryId)}`,
+      { method: 'DELETE' },
+    ),
+
+  syncWebsiteInquiryToFrappe: (websiteId: string, inquiryId: string) =>
+    request<{ inquiry: WebsiteInquiry }>(
+      `/api/websites/${encodeURIComponent(websiteId)}/inquiries/${encodeURIComponent(inquiryId)}/sync-frappe`,
+      { method: 'POST' },
+    ),
 
   listFrappeSiteFiles: (instanceId: string) =>
     request<{ mounted: boolean; siteName: string; files: FrappeSiteFileEntry[] }>(

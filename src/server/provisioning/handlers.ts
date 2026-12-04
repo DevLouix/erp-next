@@ -228,6 +228,28 @@ export class DeleteInstanceHandler implements JobHandler {
 export class BackupSiteHandler implements JobHandler {
   readonly type = 'backup' as const;
 
+  private async updateStorageUsage(instance: Instance, ctx: JobExecutionContext): Promise<void> {
+    if (ctx.onWorkspaceStorageChanged) {
+      await ctx.onWorkspaceStorageChanged(instance.id).catch(() => undefined);
+      return;
+    }
+    const backups = await ctx.uow.backups.listSiteBackupsBySiteName(instance.siteName);
+    const backupBytes = backups
+      .filter((b) => b.status === 'completed')
+      .reduce(
+        (acc, b) =>
+          acc + b.parts.reduce((pAcc, p) => pAcc + (Number.isFinite(p.sizeBytes) ? p.sizeBytes : 0), 0),
+        0,
+      );
+    const backupGb = backupBytes > 0 ? Math.max(0.01, Number((backupBytes / (1024 * 1024 * 1024)).toFixed(3))) : 0;
+    const nextUsed = Math.max(backupGb, instance.resources.storageUsedGb);
+    if (nextUsed !== instance.resources.storageUsedGb) {
+      await ctx.uow.instances.update(instance.id, {
+        resources: { ...instance.resources, storageUsedGb: nextUsed },
+      });
+    }
+  }
+
   async execute(job: ProvisioningJob, instance: Instance, ctx: JobExecutionContext): Promise<void> {
     if (!job.siteBackupId) throw new Error('Missing siteBackupId on backup job');
     await ctx.uow.backups.updateSiteBackup(job.siteBackupId, { status: 'running' });
@@ -242,6 +264,7 @@ export class BackupSiteHandler implements JobHandler {
         parts,
         completedAt: new Date().toISOString(),
       });
+      await this.updateStorageUsage(instance, ctx);
       await ctx.eventBus.emit({
         type: 'backup.completed',
         module: 'backups',
@@ -277,6 +300,7 @@ export class BackupSiteHandler implements JobHandler {
       parts,
       completedAt: new Date().toISOString(),
     });
+    await this.updateStorageUsage(instance, ctx);
 
     await ctx.eventBus.emit({
       type: 'backup.completed',
@@ -496,6 +520,7 @@ export class WebsiteProvisionHandler implements JobHandler {
           redirects: website.redirects,
           websiteTitle: website.title,
           tagline: website.tagline,
+          navPages: normalizedPages,
         })
         .catch((err) => {
           console.warn(`Could not seed initial pages to ${website.siteName}:`, err);
@@ -555,6 +580,7 @@ export class WebsitePublishHandler implements JobHandler {
         redirects: website.redirects,
         websiteTitle: website.title,
         tagline: website.tagline,
+        navPages: normalizedPages,
       });
       // Mirror pages into ERPNext Desk Web Pages strictly without taking over ERP root /
       if (instance.siteName && instance.siteName !== website.siteName) {
@@ -755,6 +781,7 @@ export class WebsiteSyncHandler implements JobHandler {
             redirects: effectiveWebsite.redirects,
             websiteTitle: effectiveWebsite.title,
             tagline: effectiveWebsite.tagline,
+            navPages: mergedPages,
           })
           .catch((err) => {
             console.warn(`Note: Could not push synced pages to ${website.siteName}:`, err);
